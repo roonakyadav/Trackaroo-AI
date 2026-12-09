@@ -154,6 +154,21 @@ def _detect_fallback_threat_or_anger(text: str) -> EscalationReasonType:
     return "none"
 
 
+def _detect_safety_risk(customer_msgs: list) -> EscalationReasonType:
+    """Detect persistent unresolved safety hazards across customer turns."""
+    for msg in customer_msgs:
+        if msg.type == "forwarded":
+            continue
+        text_cf = msg.text.casefold()
+        if RESOLVED_UPDATE.search(text_cf) and not STILL_BROKEN.search(text_cf):
+            break
+        if REPORTED.search(text_cf) or NEGATED_OR_RESOLVED.search(text_cf):
+            continue
+        if (STALL.search(text_cf) and STEERING.search(text_cf)) or BRAKE_OR_UNSAFE_DRIVE.search(text_cf):
+            return "safety_risk"
+    return "none"
+
+
 def escalation_reason(thread: ThreadInput, model_reason: EscalationReasonType = "none") -> EscalationReasonType:
     """Return high-specificity escalation reason preserving legal_threat > safety_risk > angry."""
     if model_reason == "legal_threat":
@@ -177,26 +192,17 @@ def escalation_reason(thread: ThreadInput, model_reason: EscalationReasonType = 
             ):
                 detected = _pick_higher(detected, "angry")
 
-    # Safety hazards persist across multi-turn follow-ups unless a newer message resolves them.
-    for msg in customer_msgs:
-        if msg.type == "forwarded":
-            continue
-        text_cf = msg.text.casefold()
-        if RESOLVED_UPDATE.search(text_cf) and not STILL_BROKEN.search(text_cf):
-            break
-        if REPORTED.search(text_cf) or NEGATED_OR_RESOLVED.search(text_cf):
-            continue
-        if (STALL.search(text_cf) and STEERING.search(text_cf)) or BRAKE_OR_UNSAFE_DRIVE.search(text_cf):
-            detected = _pick_higher(detected, "safety_risk")
-            break
-
+    detected = _pick_higher(detected, _detect_safety_risk(customer_msgs))
     return _pick_higher(model_reason, detected)
 
 
 def fallback_escalation_reason(thread: ThreadInput) -> EscalationReasonType:
-    """Apply broader high-precision outage rules strictly when LLM extraction is unavailable."""
-    base = escalation_reason(thread)
+    """Apply expanded outage escalation rules strictly during conservative fallback."""
     customer_msgs = [m for m in reversed(thread.messages) if m.sender == "customer"]
-    if not customer_msgs or customer_msgs[0].type == "forwarded":
-        return base
-    return _pick_higher(base, _detect_fallback_threat_or_anger(customer_msgs[0].text))
+    if not customer_msgs:
+        return "none"
+    detected = _detect_safety_risk(customer_msgs)
+    latest = customer_msgs[0]
+    if latest.type != "forwarded":
+        detected = _pick_higher(detected, _detect_fallback_threat_or_anger(latest.text))
+    return detected
