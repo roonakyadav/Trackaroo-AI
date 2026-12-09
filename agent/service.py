@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from agent.config import Settings
 from agent.llm import ExtractionLLM, LLMExtractionFailed
+from agent.routing import escalation_reason
 from agent.schemas import (
     LLMExtraction,
     ThreadInput,
@@ -136,6 +137,8 @@ class ServiceDeskAgent:
             return await self._conservative_fallback(thread, wrapped, deadline)
 
         ext: LLMExtraction = llm_res.extraction
+        reason = escalation_reason(thread, ext.escalation.reason)
+        escalate = ext.escalation.escalate or reason != "none"
 
         # 2. Resolve customer deterministically.
         customer, customer_uncertain = await self._resolve_customer(thread, ext, deadline)
@@ -163,7 +166,7 @@ class ServiceDeskAgent:
             customer_id=customer_id,
             intent=ext.intent,
             summary=ext.summary,
-            escalate=ext.escalation.escalate,
+            escalate=escalate,
             booking_status=booking_status,
             candidate_slot_id=candidate_slot_id,
             deadline=deadline,
@@ -179,8 +182,8 @@ class ServiceDeskAgent:
             "intent": ext.intent,
             "vehicle": vehicle,
             "issue_category": ext.issue_category,
-            "urgency": ext.urgency,
-            "mood": ext.mood,
+            "urgency": "high" if escalate else ext.urgency,
+            "mood": "angry" if reason == "angry" else ext.mood,
             "requested_slot": requested_slot_dict,
             "booking": {
                 "status": booking_status,
@@ -188,8 +191,8 @@ class ServiceDeskAgent:
                 "ticket_id": ticket_id,
             },
             "escalation": {
-                "escalate": ext.escalation.escalate,
-                "reason": ext.escalation.reason,
+                "escalate": escalate,
+                "reason": reason,
             },
             "sales_lead": {
                 "is_lead": ext.sales_lead.is_lead,
@@ -211,6 +214,8 @@ class ServiceDeskAgent:
         self, thread: ThreadInput, exc: LLMExtractionFailed, deadline: float
     ) -> dict[str, Any]:
         """Return a schema-valid needs_human=true ticket with zero slot booking."""
+        reason = escalation_reason(thread)
+        escalate = reason != "none"
         customer_id: str | None = None
         try:
             for phone in _candidate_phones(thread):
@@ -226,7 +231,7 @@ class ServiceDeskAgent:
             customer_id=customer_id,
             intent="other",
             summary="Model extraction unusable; routed to human review.",
-            escalate=False,
+            escalate=escalate,
             booking_status="awaiting_customer",
             candidate_slot_id=None,
             deadline=deadline,
@@ -238,15 +243,15 @@ class ServiceDeskAgent:
             "intent": "other",
             "vehicle": {"model": None, "reg_number": None},
             "issue_category": "none",
-            "urgency": "medium",
-            "mood": "neutral",
+            "urgency": "high" if escalate else "medium",
+            "mood": "angry" if reason == "angry" else "neutral",
             "requested_slot": None,
             "booking": {
                 "status": booking_status,
                 "slot_id": None,
                 "ticket_id": ticket_id,
             },
-            "escalation": {"escalate": False, "reason": "none"},
+            "escalation": {"escalate": escalate, "reason": reason},
             "sales_lead": {"is_lead": False, "interest": "none", "evidence": []},
             "injection_detected": False,
             "needs_human": True,

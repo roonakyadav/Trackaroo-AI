@@ -1,12 +1,12 @@
-"""Groq LLM client for single-call structured thread extraction with bounded 429 handling."""
+"""LLM extraction clients: Groq primary with optional Gemini Interactions API fallback."""
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
 import logging
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 import httpx
 
@@ -82,6 +82,8 @@ JSON schema keys:
 
 def build_calendar_reference(now_dt) -> str:
     """Return a compact 16-day date-to-weekday table anchored to thread.now."""
+    from datetime import timedelta
+
     start = now_dt.date()
     entries = []
     for offset in range(16):
@@ -123,6 +125,48 @@ class GroqLLMClient:
 
     async def extract(self, thread: ThreadInput, deadline: float) -> LLMResult:
         """Call Groq with bounded 429/5xx retries, honoring Retry-After and honest attempt counts."""
+        return await self._extract_internal(
+            thread=thread,
+            deadline=deadline,
+            max_attempts=self._settings.llm_max_attempts,
+            short_retry_max_s=None,
+            reserve_after_retry_s=0.0,
+        )
+
+    async def extract_primary_with_cooldown(
+        self,
+        thread: ThreadInput,
+        llm_deadline: float,
+        *,
+        short_retry_max_s: float,
+        reserve_for_fallback_s: float = 8.0,
+    ) -> tuple[LLMResult | None, float | None, LLMExtractionFailed | None]:
+        """Try Groq primary with at most one bounded short-429 retry; return cooldown seconds on long 429."""
+        try:
+            res = await self._extract_internal(
+                thread=thread,
+                deadline=llm_deadline + self._settings.tool_reserve_s,
+                max_attempts=2,
+                short_retry_max_s=short_retry_max_s,
+                reserve_after_retry_s=reserve_for_fallback_s,
+                llm_deadline_override=llm_deadline,
+            )
+            return res, None, None
+        except _LongRateLimitError as exc:
+            return None, exc.retry_after_s, exc.failure
+        except LLMExtractionFailed as exc:
+            return None, getattr(exc, "long_retry_after_s", None), exc
+
+    async def _extract_internal(
+        self,
+        *,
+        thread: ThreadInput,
+        deadline: float,
+        max_attempts: int,
+        short_retry_max_s: float | None,
+        reserve_after_retry_s: float,
+        llm_deadline_override: float | None = None,
+    ) -> LLMResult:
         if self._settings.llm_provider != "groq":
             raise ConfigError(f"Unsupported LLM_PROVIDER={self._settings.llm_provider!r}; expected 'groq'")
         if not self._settings.llm_api_key:
@@ -146,12 +190,16 @@ class GroqLLMClient:
         prompt_tokens = 0
         completion_tokens = 0
         last_error = "deadline_exceeded"
-        llm_deadline = max(time.monotonic(), deadline - self._settings.tool_reserve_s)
+        llm_deadline = (
+            llm_deadline_override
+            if llm_deadline_override is not None
+            else max(time.monotonic(), deadline - self._settings.tool_reserve_s)
+        )
 
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(base_url=self._settings.groq_base_url)
         try:
-            for attempt in range(self._settings.llm_max_attempts):
+            for attempt in range(max_attempts):
                 remaining = llm_deadline - time.monotonic()
                 if remaining <= 0.5:
                     break
@@ -166,7 +214,7 @@ class GroqLLMClient:
                     )
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     last_error = f"{type(exc).__name__}: {exc}"
-                    if attempt + 1 < self._settings.llm_max_attempts:
+                    if short_retry_max_s is None and attempt + 1 < max_attempts:
                         if await _sleep_bounded(0.5 * (2**attempt), llm_deadline):
                             continue
                     raise LLMExtractionFailed(
@@ -186,7 +234,22 @@ class GroqLLMClient:
                         attempt + 1,
                         retry_after,
                     )
-                    if attempt + 1 < self._settings.llm_max_attempts:
+                    if resp.status_code == 429 and short_retry_max_s is not None:
+                        if retry_after is not None and retry_after > short_retry_max_s:
+                            failure = LLMExtractionFailed(
+                                f"Groq long 429 (Retry-After={retry_after:.2f}s)",
+                                llm_calls=calls,
+                                prompt_tokens=prompt_tokens,
+                                completion_tokens=completion_tokens,
+                            )
+                            raise _LongRateLimitError(retry_after, failure)
+                        if attempt + 1 < max_attempts:
+                            base_wait = retry_after if retry_after is not None else 1.0
+                            wait_s = min(base_wait + min(0.35, base_wait * 0.25), short_retry_max_s)
+                            if (llm_deadline - time.monotonic() - wait_s) >= reserve_after_retry_s:
+                                await asyncio.sleep(wait_s)
+                                continue
+                    elif attempt + 1 < max_attempts:
                         base_wait = retry_after if retry_after is not None else 1.0 * (2**attempt)
                         wait_s = base_wait + min(0.35, base_wait * 0.25)
                         if await _sleep_bounded(wait_s, llm_deadline):
@@ -239,6 +302,284 @@ class GroqLLMClient:
         )
 
 
+class _LongRateLimitError(RuntimeError):
+    """Internal signal carrying a long Retry-After cooldown and accumulated failure counts."""
+
+    def __init__(self, retry_after_s: float, failure: LLMExtractionFailed) -> None:
+        super().__init__(str(failure))
+        self.retry_after_s = retry_after_s
+        self.failure = failure
+
+
+class GeminiLLMClient:
+    """Async Gemini Interactions API extractor with structured output and bounded retries."""
+
+    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+        self._settings = settings
+        self._client = http_client
+
+    async def extract(self, thread: ThreadInput, deadline: float) -> LLMResult:
+        """Call Gemini Interactions API within deadline, returning validated LLMResult."""
+        if not self._settings.gemini_api_key:
+            raise ConfigError("GEMINI_API_KEY is not configured")
+
+        payload = {
+            "model": self._settings.gemini_model,
+            "system_instruction": SYSTEM_PROMPT,
+            "input": build_user_prompt(thread),
+            "store": False,
+            "generation_config": {"temperature": 0},
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": LLMExtraction.model_json_schema(),
+            },
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self._settings.gemini_api_key,
+            "Api-Revision": "2026-05-20",
+        }
+
+        calls = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        last_error = "deadline_exceeded"
+        llm_deadline = max(time.monotonic(), deadline - self._settings.tool_reserve_s)
+
+        owns_client = self._client is None
+        client = self._client or httpx.AsyncClient(base_url=self._settings.gemini_base_url)
+        try:
+            for attempt in range(self._settings.gemini_max_attempts):
+                remaining = llm_deadline - time.monotonic()
+                if remaining <= 0.5:
+                    break
+                timeout = min(self._settings.gemini_timeout_s, remaining)
+                calls += 1
+                try:
+                    resp = await client.post(
+                        "/interactions",
+                        json=payload,
+                        headers=headers,
+                        timeout=timeout,
+                    )
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    if attempt + 1 < self._settings.gemini_max_attempts:
+                        if await _sleep_bounded(0.5, llm_deadline):
+                            continue
+                    raise LLMExtractionFailed(
+                        f"Gemini request failed: {last_error}",
+                        llm_calls=calls,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                    ) from exc
+
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    retry_after = _parse_gemini_retry_after(resp)
+                    last_error = f"Gemini HTTP {resp.status_code}"
+                    logger.warning(
+                        "gemini_transient_error thread_id=%s status=%s attempt=%s retry_after=%s",
+                        thread.thread_id,
+                        resp.status_code,
+                        attempt + 1,
+                        retry_after,
+                    )
+                    if resp.status_code == 429 and retry_after is not None and retry_after > self._settings.gemini_short_retry_max_s:
+                        raise LLMExtractionFailed(
+                            f"Gemini long 429 (Retry-After={retry_after:.2f}s)",
+                            llm_calls=calls,
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                        )
+                    if attempt + 1 < self._settings.gemini_max_attempts:
+                        base_wait = retry_after if retry_after is not None else 1.0
+                        wait_s = min(base_wait + min(0.35, base_wait * 0.25), self._settings.gemini_short_retry_max_s)
+                        if await _sleep_bounded(wait_s, llm_deadline):
+                            continue
+                    raise LLMExtractionFailed(
+                        f"Gemini returned HTTP {resp.status_code}",
+                        llm_calls=calls,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                    )
+
+                if resp.status_code >= 400:
+                    raise LLMExtractionFailed(
+                        f"Gemini rejected request (HTTP {resp.status_code})",
+                        llm_calls=calls,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                    )
+
+                try:
+                    body = resp.json()
+                    in_tok, out_tok = _extract_gemini_usage(body)
+                    prompt_tokens += in_tok
+                    completion_tokens += out_tok
+                    content = _extract_gemini_text(body)
+                    extraction = LLMExtraction.model_validate_json(content)
+                except Exception as exc:
+                    raise LLMExtractionFailed(
+                        f"Invalid Gemini extraction output: {exc}",
+                        llm_calls=calls,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                    ) from exc
+
+                return LLMResult(
+                    extraction=extraction,
+                    llm_calls=calls,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        raise LLMExtractionFailed(
+            f"Gemini extraction exceeded deadline: {last_error}",
+            llm_calls=calls,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+
+
+class FailoverLLMClient:
+    """Groq primary extractor with opt-in Gemini fallback and long-429 cooldown skipping."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        groq_client: GroqLLMClient | None = None,
+        gemini_client: GeminiLLMClient | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._groq = groq_client or GroqLLMClient(settings)
+        self._gemini = gemini_client or (GeminiLLMClient(settings) if settings.gemini_api_key else None)
+        self._clock = clock
+        self._groq_cooldown_until = 0.0
+
+    def _now(self) -> float:
+        return self._clock() if self._clock is not None else time.monotonic()
+
+    @property
+    def groq_cooldown_until(self) -> float:
+        """Monotonic timestamp until which Groq primary is skipped due to a long 429."""
+        return self._groq_cooldown_until
+
+    async def extract(self, thread: ThreadInput, deadline: float) -> LLMResult:
+        """Extract using Groq primary, failing over to Gemini when configured."""
+        if self._gemini is None:
+            return await self._groq.extract(thread, deadline)
+
+        if self._settings.llm_provider != "groq":
+            raise ConfigError(f"Unsupported LLM_PROVIDER={self._settings.llm_provider!r}; expected 'groq'")
+        if not self._settings.llm_api_key:
+            raise ConfigError("LLM_API_KEY (or GROQ_API_KEY) is not configured")
+
+        total_calls = 0
+        total_prompt = 0
+        total_completion = 0
+        llm_deadline = max(time.monotonic(), deadline - self._settings.tool_reserve_s)
+
+        now = self._now()
+        if now < self._groq_cooldown_until:
+            logger.info(
+                "groq_cooldown_active thread_id=%s remaining_s=%.2f",
+                thread.thread_id,
+                self._groq_cooldown_until - now,
+            )
+        else:
+            groq_res, cooldown_s, groq_err = await self._groq.extract_primary_with_cooldown(
+                thread,
+                llm_deadline,
+                short_retry_max_s=self._settings.groq_short_retry_max_s,
+            )
+            if groq_res is not None:
+                return groq_res
+
+            if groq_err is not None:
+                total_calls += groq_err.llm_calls
+                total_prompt += groq_err.prompt_tokens
+                total_completion += groq_err.completion_tokens
+            if cooldown_s is not None:
+                self._groq_cooldown_until = max(self._groq_cooldown_until, self._now() + cooldown_s)
+                logger.warning(
+                    "groq_failover_to_gemini thread_id=%s cooldown_s=%.2f calls=%s",
+                    thread.thread_id,
+                    cooldown_s,
+                    total_calls,
+                )
+            else:
+                logger.warning(
+                    "groq_failover_to_gemini thread_id=%s reason=%s calls=%s",
+                    thread.thread_id,
+                    groq_err,
+                    total_calls,
+                )
+
+        try:
+            gem_res = await self._gemini.extract(thread, deadline)
+        except LLMExtractionFailed as gem_err:
+            raise LLMExtractionFailed(
+                f"Both Groq and Gemini failed: {gem_err}",
+                llm_calls=total_calls + gem_err.llm_calls,
+                prompt_tokens=total_prompt + gem_err.prompt_tokens,
+                completion_tokens=total_completion + gem_err.completion_tokens,
+            ) from gem_err
+
+        return LLMResult(
+            extraction=gem_res.extraction,
+            llm_calls=total_calls + gem_res.llm_calls,
+            prompt_tokens=total_prompt + gem_res.prompt_tokens,
+            completion_tokens=total_completion + gem_res.completion_tokens,
+        )
+
+
+def _extract_gemini_text(body: dict) -> str:
+    texts: list[str] = []
+    for step in body.get("steps") or []:
+        if step.get("type") == "model_output":
+            for item in step.get("content") or []:
+                if item.get("type") == "text":
+                    texts.append(item.get("text") or "")
+    content = "".join(texts).strip()
+    if not content:
+        raise ValueError("Missing model_output text in Gemini response steps")
+    return content
+
+
+def _extract_gemini_usage(body: dict) -> tuple[int, int]:
+    usage = body.get("usage") or {}
+    in_tok = int(usage.get("total_input_tokens") or 0)
+    out_tok = int(usage.get("total_output_tokens") or 0)
+    total_tok = int(usage.get("total_tokens") or 0)
+    if total_tok > in_tok + out_tok:
+        out_tok = max(out_tok, total_tok - in_tok)
+    return in_tok, out_tok
+
+
+def _parse_gemini_retry_after(resp: httpx.Response) -> float | None:
+    header_val = _parse_retry_after(resp.headers.get("retry-after"))
+    if header_val is not None:
+        return header_val
+    try:
+        details = (resp.json().get("error") or {}).get("details") or []
+    except Exception:
+        return None
+    for item in details:
+        if isinstance(item, dict) and item.get("retryDelay"):
+            raw = str(item["retryDelay"]).strip().rstrip("s")
+            try:
+                return max(0.05, float(raw))
+            except ValueError:
+                continue
+    return None
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
@@ -256,9 +597,9 @@ def _parse_retry_after(value: str | None) -> float | None:
             return None
 
 
-async def _sleep_bounded(seconds: float, deadline: float) -> bool:
-    """Sleep up to seconds if enough deadline remains for at least one follow-up call."""
-    remaining = deadline - time.monotonic() - 1.0
+async def _sleep_bounded(seconds: float, deadline: float, *, reserve_s: float = 1.0) -> bool:
+    """Sleep up to seconds if enough deadline remains for follow-up call(s)."""
+    remaining = deadline - time.monotonic() - reserve_s
     if remaining <= 0:
         return False
     await asyncio.sleep(min(seconds, remaining))

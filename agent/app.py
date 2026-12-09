@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from agent.config import ConfigError, Settings
-from agent.llm import ExtractionLLM, GroqLLMClient
+from agent.llm import ExtractionLLM, FailoverLLMClient
 from agent.schemas import ThreadInput
 from agent.service import ServiceDeskAgent
 from agent.tools_client import MockToolsClient
@@ -21,7 +21,7 @@ def create_app(
 ) -> FastAPI:
     """Create the FastAPI application with configurable dependencies for testing."""
     cfg = settings or Settings.from_env()
-    llm = llm_client or GroqLLMClient(cfg)
+    llm = llm_client or FailoverLLMClient(cfg)
     tools = tools_client or MockToolsClient(cfg)
     service = ServiceDeskAgent(cfg, llm, tools)
 
@@ -29,7 +29,11 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "provider": cfg.llm_provider, "model": cfg.llm_model}
+        info = {"status": "ok", "provider": cfg.llm_provider, "model": cfg.llm_model}
+        if cfg.gemini_api_key:
+            info["fallback_provider"] = "gemini"
+            info["fallback_model"] = cfg.gemini_model
+        return info
 
     @app.post("/process")
     async def process_thread(thread: ThreadInput) -> dict:
