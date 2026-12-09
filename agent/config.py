@@ -41,11 +41,14 @@ class Settings:
         if dotenv_path.exists():
             load_dotenv(dotenv_path=dotenv_path, override=False)
 
-        provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
-        model = (os.getenv("LLM_MODEL") or "openai/gpt-oss-120b").strip()
+        provider = (os.getenv("LLM_PROVIDER") or "gemini").strip().lower()
+        default_model = "gemini-3.1-flash-lite" if provider == "gemini" else "openai/gpt-oss-120b"
+        model = (os.getenv("LLM_MODEL") or default_model).strip()
         api_key = (os.getenv("LLM_API_KEY") or "").strip()
         if not api_key and provider == "groq":
             api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+        elif not api_key and provider == "gemini":
+            api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
         gemini_api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
         gemini_model = (os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite").strip()
         mock_tools_url = (os.getenv("MOCK_TOOLS_URL") or "http://127.0.0.1:8081").strip().rstrip("/")

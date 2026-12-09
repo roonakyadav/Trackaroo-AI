@@ -810,13 +810,18 @@ def _gemini_success_response(extraction: dict, input_tokens: int = 1750, output_
     )
 
 
-def test_config_reads_gemini_env_vars_and_health(monkeypatch, tmp_path):
+def test_config_reads_groq_with_gemini_fallback_and_health(monkeypatch, tmp_path):
     env_file = tmp_path / ".env"
     env_file.write_text("", encoding="utf-8")
+    for var in ("GROQ_API_KEY", "LLM_MODEL", "MOCK_TOOLS_URL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("LLM_API_KEY", "groq-test-key")
     monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
     cfg = Settings.from_env(env_file=env_file)
+    assert cfg.llm_provider == "groq"
+    assert cfg.llm_model == "openai/gpt-oss-120b"
     assert cfg.gemini_api_key == "gem-test-key"
     assert cfg.gemini_model == "gemini-3.1-flash-lite"
 
@@ -830,6 +835,159 @@ def test_config_reads_gemini_env_vars_and_health(monkeypatch, tmp_path):
             "fallback_provider": "gemini",
             "fallback_model": "gemini-3.1-flash-lite",
         }
+
+
+def test_gemini_primary_uses_only_standard_env_vars(monkeypatch, tmp_path):
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    for var in ("GEMINI_API_KEY", "GROQ_API_KEY", "GEMINI_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("LLM_API_KEY", "standard-llm-key-only")
+    monkeypatch.setenv("MOCK_TOOLS_URL", "http://tools.test")
+
+    cfg = Settings.from_env(env_file=env_file)
+    assert cfg.llm_provider == "gemini"
+    assert cfg.llm_model == "gemini-3.1-flash-lite"
+    assert cfg.llm_api_key == "standard-llm-key-only"
+    assert cfg.gemini_api_key == ""
+    assert cfg.mock_tools_url == "http://tools.test"
+
+    captured = []
+
+    def gemini_ok(request: httpx.Request) -> httpx.Response:
+        captured.append((request.headers.get("x-goog-api-key"), json.loads(request.content.decode("utf-8"))))
+        return _gemini_success_response(_extraction_json(), input_tokens=1620, output_tokens=205)
+
+    gemini_client = GeminiLLMClient(
+        cfg,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_ok), base_url="https://gemini.test"),
+    )
+    llm = FailoverLLMClient(cfg, gemini_client=gemini_client)
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client, TestClient(mock.app) as admin:
+        h = client.get("/health").json()
+        assert h == {
+            "status": "ok",
+            "provider": "gemini",
+            "model": "gemini-3.1-flash-lite",
+        }
+        resp = client.post("/process", json=_sample_thread(thread_id="GEM-PRIMARY-ONLY"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"] == {"status": "booked", "slot_id": "S0116A", "ticket_id": "T00001"}
+        assert body["usage"] == {"llm_calls": 1, "prompt_tokens": 1620, "completion_tokens": 205}
+        assert admin.get("/admin/tickets").json()["count"] == 1
+
+    assert len(captured) == 1
+    assert captured[0][0] == "standard-llm-key-only"
+    assert captured[0][1]["model"] == "gemini-3.1-flash-lite"
+
+
+def test_gemini_primary_missing_key_and_unsupported_provider_return_503():
+    cfg_missing = _settings(llm_provider="gemini", llm_model="gemini-3.1-flash-lite", llm_api_key="", gemini_api_key="")
+    with TestClient(create_app(settings=cfg_missing)) as client:
+        resp = client.post("/process", json=_sample_thread())
+        assert resp.status_code == 503
+        assert "LLM_API_KEY" in resp.json()["detail"]
+
+    cfg_bad = _settings(llm_provider="other", llm_model="foo", llm_api_key="k", gemini_api_key="")
+    with TestClient(create_app(settings=cfg_bad)) as client:
+        resp = client.post("/process", json=_sample_thread())
+        assert resp.status_code == 503
+        assert "Unsupported LLM_PROVIDER" in resp.json()["detail"]
+
+
+def test_gemini_primary_retries_transient_503_and_aborts_long_429_preserving_escalation():
+    import time
+
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    attempts = 0
+
+    def gemini_503_then_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        assert request.headers.get("x-goog-api-key") == "gem-primary-key"
+        if attempts < 3:
+            return httpx.Response(503, json={"error": {"details": [{"retryDelay": "0.05s"}]}})
+        return _gemini_success_response(_extraction_json(), input_tokens=1500, output_tokens=190)
+
+    cfg_retry = _settings(
+        llm_provider="gemini",
+        llm_model="gemini-3.1-flash-lite",
+        llm_api_key="gem-primary-key",
+        gemini_api_key="",
+        llm_max_attempts=4,
+        gemini_max_attempts=2,
+        request_deadline_s=30.0,
+        tool_reserve_s=5.0,
+    )
+    llm_retry = FailoverLLMClient(
+        cfg_retry,
+        gemini_client=GeminiLLMClient(
+            cfg_retry,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_503_then_ok), base_url="https://gemini.test"),
+        ),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app_retry = create_app(settings=cfg_retry, llm_client=llm_retry, tools_client=MockToolsClient(cfg_retry, http_client=tools_http))
+    with TestClient(app_retry) as client:
+        r = client.post("/process", json=_sample_thread(thread_id="GEM-503-3TRY"))
+        assert r.status_code == 200
+        body = r.json()
+        validate_ticket_schema(body)
+        assert body["booking"]["status"] == "booked"
+        assert body["usage"] == {"llm_calls": 3, "prompt_tokens": 1500, "completion_tokens": 190}
+
+    mock.load_state()
+    cfg_429 = _settings(
+        llm_provider="gemini",
+        llm_model="gemini-3.1-flash-lite",
+        llm_api_key="gem-primary-key",
+        gemini_api_key="",
+        request_deadline_s=25.0,
+        tool_reserve_s=5.0,
+    )
+    llm_429 = FailoverLLMClient(
+        cfg_429,
+        gemini_client=GeminiLLMClient(
+            cfg_429,
+            http_client=httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(429, json={"error": {"details": [{"retryDelay": "60s"}]}})
+                ),
+                base_url="https://gemini.test",
+            ),
+        ),
+    )
+    app_429 = create_app(settings=cfg_429, llm_client=llm_429, tools_client=MockToolsClient(cfg_429, http_client=tools_http))
+    d029 = json.loads((ROOT / "dev" / "labelled" / "threads" / "D029.json").read_text())
+    t0 = time.monotonic()
+    with TestClient(app_429) as client, TestClient(mock.app) as admin:
+        r = client.post("/process", json=d029)
+        assert time.monotonic() - t0 < 5.0
+        assert r.status_code == 200
+        ticket = r.json()
+        validate_ticket_schema(ticket)
+        assert ticket["needs_human"] is True
+        assert ticket["escalation"] == {"escalate": True, "reason": "safety_risk"}
+        assert ticket["urgency"] == "high"
+        assert ticket["booking"]["slot_id"] is None
+        saved, = admin.get("/admin/tickets").json()["tickets"]
+        assert saved["escalate"] is True
 
 
 def test_groq_only_path_unchanged_without_gemini_key():
@@ -1154,5 +1312,65 @@ def test_malformed_groq_output_fails_over_to_gemini_and_sums_tokens_across_provi
         validate_ticket_schema(body)
         assert body["booking"]["status"] == "booked"
         assert body["usage"] == {"llm_calls": 2, "prompt_tokens": 1755, "completion_tokens": 242}
+
+
+def test_simultaneous_replay_same_thread_creates_single_ticket_and_slot():
+    import asyncio
+
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = 20
+    mock.cfg.max_delay_ms = 30
+    mock.load_state()
+    orig_booked = mock.SLOTS["S0116A"]["booked"]
+
+    llm_calls = 0
+
+    class SlowStubLLM:
+        async def extract(self, thread, deadline: float) -> LLMResult:
+            nonlocal llm_calls
+            llm_calls += 1
+            await asyncio.sleep(0.05)
+            return LLMResult(
+                extraction=LLMExtraction.model_validate(_extraction_json()),
+                llm_calls=1,
+                prompt_tokens=1600,
+                completion_tokens=210,
+            )
+
+    cfg = _settings(llm_provider="gemini", llm_model="gemini-3.1-flash-lite", llm_api_key="gem-key")
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=SlowStubLLM(), tools_client=MockToolsClient(cfg, http_client=tools_http))
+    thread = _sample_thread(thread_id="SIMUL-REPLAY-1")
+
+    async def run_simultaneous():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+            return await asyncio.gather(*(client.post("/process", json=thread) for _ in range(4)))
+
+    responses = asyncio.run(run_simultaneous())
+    assert [r.status_code for r in responses] == [200, 200, 200, 200]
+    bodies = [r.json() for r in responses]
+    for b in bodies:
+        validate_ticket_schema(b)
+        assert b["booking"] == {"status": "booked", "slot_id": "S0116A", "ticket_id": "T00001"}
+    assert llm_calls == 1
+    assert mock.SLOTS["S0116A"]["booked"] == orig_booked + 1
+    with TestClient(mock.app) as admin:
+        tickets = admin.get("/admin/tickets").json()
+        assert tickets["count"] == 1
+        assert tickets["tickets"][0]["thread_id"] == "SIMUL-REPLAY-1"
+
+    # Sequential replay after completion still calls mock-tools idempotently (no stale cache).
+    async def run_after():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+            return await client.post("/process", json=thread)
+
+    replay_resp = asyncio.run(run_after())
+    assert replay_resp.status_code == 200
+    assert replay_resp.json()["booking"] == {"status": "booked", "slot_id": "S0116A", "ticket_id": "T00001"}
+    assert llm_calls == 2
+    assert mock.SLOTS["S0116A"]["booked"] == orig_booked + 1
+    with TestClient(mock.app) as admin:
+        assert admin.get("/admin/tickets").json()["count"] == 1
 
 

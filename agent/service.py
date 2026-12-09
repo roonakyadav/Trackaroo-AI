@@ -1,4 +1,6 @@
 """Deterministic orchestration layer combining validated extraction with mock tools."""
+import asyncio
+import copy
 import logging
 import re
 import time
@@ -115,8 +117,27 @@ class ServiceDeskAgent:
         self._settings = settings
         self._llm = llm
         self._tools = tools
+        self._inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
     async def process_thread(self, thread: ThreadInput) -> dict[str, Any]:
+        """Coalesce simultaneous in-flight replays per thread_id, without caching completed requests."""
+        existing = self._inflight.get(thread.thread_id)
+        if existing is not None:
+            return copy.deepcopy(await asyncio.shield(existing))
+
+        task = asyncio.create_task(self._process_thread_impl(thread))
+        self._inflight[thread.thread_id] = task
+
+        def _cleanup(done: asyncio.Task[dict[str, Any]]) -> None:
+            if self._inflight.get(thread.thread_id) is done:
+                self._inflight.pop(thread.thread_id, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(_cleanup)
+        return copy.deepcopy(await asyncio.shield(task))
+
+    async def _process_thread_impl(self, thread: ThreadInput) -> dict[str, Any]:
         """Run single-call extraction, deterministic tool checks, and idempotent booking."""
         deadline = time.monotonic() + self._settings.request_deadline_s
 
@@ -358,5 +379,8 @@ class ServiceDeskAgent:
             return fallback.ticket.get("ticket_id"), None, "awaiting_customer", False
 
         ticket = outcome.ticket or {}
-        booked_slot = ticket.get("slot_id") if booking_status == "booked" else None
-        return ticket.get("ticket_id"), booked_slot, booking_status, False
+        server_slot_id = ticket.get("slot_id")
+        if server_slot_id:
+            return ticket.get("ticket_id"), server_slot_id, "booked", False
+        effective_status = "awaiting_customer" if booking_status == "booked" else booking_status
+        return ticket.get("ticket_id"), None, effective_status, False

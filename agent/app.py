@@ -1,4 +1,5 @@
 """FastAPI entrypoint exposing POST /process, GET /health, and static UI at / and /app."""
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -14,12 +15,24 @@ from agent.tools_client import MockToolsClient
 WEB_DIST_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
+def _configure_logging() -> None:
+    """Ensure trackaroo.* INFO logs emit cleanly under uvicorn without duplicating pytest caplog."""
+    pkg_logger = logging.getLogger("trackaroo")
+    pkg_logger.setLevel(logging.INFO)
+    if not pkg_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+        pkg_logger.addHandler(handler)
+        pkg_logger.propagate = False
+
+
 def create_app(
     settings: Settings | None = None,
     llm_client: ExtractionLLM | None = None,
     tools_client: MockToolsClient | None = None,
 ) -> FastAPI:
     """Create the FastAPI application with configurable dependencies for testing."""
+    _configure_logging()
     cfg = settings or Settings.from_env()
     llm = llm_client or FailoverLLMClient(cfg)
     tools = tools_client or MockToolsClient(cfg)
@@ -30,7 +43,7 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         info = {"status": "ok", "provider": cfg.llm_provider, "model": cfg.llm_model}
-        if cfg.gemini_api_key:
+        if cfg.llm_provider == "groq" and cfg.gemini_api_key:
             info["fallback_provider"] = "gemini"
             info["fallback_model"] = cfg.gemini_model
         return info
