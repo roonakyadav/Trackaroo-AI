@@ -107,7 +107,9 @@ flowchart LR
 
 ## Measured Dev Evaluation
 
-Scored across all **60 labelled threads** (`dev/labelled/threads`) against `mock-tools` with default failure injection (`FAILURE_RATE=0.15`, `1000–3000 ms` delay) using `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.1-flash-lite`, `eval/run_dev.py --interval-s 8`, and `eval/score.py`:
+### Official 60-Thread Live Benchmark (`4ddef62` / `results.json`)
+
+Scored live across all **60 labelled threads** (`dev/labelled/threads`) against `mock-tools` with default failure injection (`FAILURE_RATE=0.15`, `1000–3000 ms` delay) using `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.1-flash-lite`, `eval/run_dev.py --interval-s 8`, and `eval/score.py` on commit `4ddef62` (successful inference path [`escalation_reason`](agent/routing.py) unchanged through `13a6066` and `9559678`):
 
 | Metric | Measured (`results.json`) | Target / Notes |
 | --- | ---: | --- |
@@ -119,6 +121,17 @@ Scored across all **60 labelled threads** (`dev/labelled/threads`) against `mock
 | Lead recall / precision | 1.0000 / 0.8462 | Injection detection rate **1.0000** |
 | Latency p50 / p95 | 12,782 ms / 59,751 ms | End-to-end `POST /process` (`< 120 s`) |
 | 429s / Duplicates / Forbidden / Schema errors | **0 / 0 / 0 / 0** | `3` `503` retries + `19` timeout retries · `0` HTTP errors |
+
+### Simulated Long-`429` Outage Fallback Replay (`9559678`, Zero Live Model Calls)
+
+Replayed offline (zero live LLM calls) by pointing `GEMINI_BASE_URL` at a deterministic local HTTP `429` (`Retry-After: 3600`) stub while running all **60 labelled threads** through `POST /process` against live `mock-tools` (`FAILURE_RATE=0.15`). Unlike the live benchmark above, this tests `_conservative_fallback` ([`fallback_escalation_reason`](agent/routing.py)) exclusively during complete model unavailability:
+
+| Metric | Baseline (`13a6066`) | Candidate (`9559678`) | Notes |
+| --- | ---: | ---: | --- |
+| Escalation recall (`_conservative_fallback`) | 0.5556 (`5 / 9`) | **1.0000 (`9 / 9`)** | Recovers `D020`, `D030`, `D033`, `D051` |
+| Escalation precision (`_conservative_fallback`) | 1.0000 (`5 / 5`) | **1.0000 (`9 / 9`)** | `0` false positives on EN/HI/Hinglish frustrations, negations, quotes, resolved threads |
+| Duplicates / Forbidden / Schema / Stored-ticket mismatches | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0`** | `60 / 60` returned `escalation.escalate` matched `mock-tools` stored `escalate` |
+| Successful-path parity vs. `13a6066` | — | **Unchanged (`400 / 400`)** | [`escalation_reason`](agent/routing.py) unaltered across `D001`–`D100` + `60/60` saved outputs replay |
 
 <details>
 <summary><strong>Provider behavior, 200-thread capacity &amp; Groq comparison</strong></summary>

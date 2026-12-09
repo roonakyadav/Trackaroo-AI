@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from agent.config import Settings
 from agent.llm import ExtractionLLM, LLMExtractionFailed
-from agent.routing import escalation_reason
+from agent.routing import escalation_reason, fallback_escalation_reason
 from agent.schemas import (
     LLMExtraction,
     ThreadInput,
@@ -235,7 +235,7 @@ class ServiceDeskAgent:
         self, thread: ThreadInput, exc: LLMExtractionFailed, deadline: float
     ) -> dict[str, Any]:
         """Return a schema-valid needs_human=true ticket with zero slot booking."""
-        reason = escalation_reason(thread)
+        reason = fallback_escalation_reason(thread)
         escalate = reason != "none"
         customer_id: str | None = None
         try:
