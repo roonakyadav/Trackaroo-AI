@@ -1,10 +1,13 @@
 """Deterministic orchestration layer combining validated extraction with mock tools."""
+import logging
 import re
 import time
 from typing import Any
 
+from pydantic import ValidationError
+
 from agent.config import Settings
-from agent.llm import ExtractionLLM
+from agent.llm import ExtractionLLM, LLMExtractionFailed
 from agent.schemas import (
     LLMExtraction,
     ThreadInput,
@@ -14,6 +17,7 @@ from agent.schemas import (
 )
 from agent.tools_client import MockToolsClient, MockToolsError
 
+logger = logging.getLogger("trackaroo.service")
 SLOT_BOOKING_INTENTS = frozenset({"service_booking", "reschedule", "pickup_drop"})
 
 
@@ -36,15 +40,38 @@ def _candidate_phones(thread: ThreadInput) -> list[str]:
     return ordered
 
 
+def _match_vehicle_in_text(vehicles: list[dict[str, Any]], thread: ThreadInput) -> dict[str, Any] | None:
+    """Match a single vehicle from customer DB records against customer message text (latest first)."""
+    customer_texts = [m.text for m in reversed(thread.messages) if m.sender == "customer"]
+    for text in customer_texts:
+        norm_text = re.sub(r"[\s\-]", "", text).upper()
+        for v in vehicles:
+            reg = normalize_reg_number(v.get("reg_number"))
+            if reg and reg in norm_text:
+                return v
+
+        lower = text.lower()
+        matched: list[dict[str, Any]] = []
+        for v in vehicles:
+            tokens = [t for t in re.split(r"\W+", (v.get("model") or "").lower()) if len(t) >= 3]
+            if any(re.search(rf"\b{re.escape(tok)}\b(?!\s+nahi\b)", lower) for tok in tokens):
+                matched.append(v)
+        if len(matched) == 1:
+            return matched[0]
+    return None
+
+
 def _select_vehicle(
     customer: dict[str, Any] | None,
     reg_hint: str | None,
     model_hint: str | None,
+    thread: ThreadInput,
 ) -> tuple[dict[str, str | None], bool]:
-    """Resolve canonical vehicle from customer record; returns (vehicle_dict, ambiguous)."""
+    """Resolve canonical vehicle from customer record or thread hints; returns (vehicle, ambiguous)."""
     norm_hint_reg = normalize_reg_number(reg_hint)
     if not customer:
-        return {"model": None, "reg_number": norm_hint_reg}, False
+        clean_model = model_hint.strip() if model_hint and model_hint.strip() else None
+        return {"model": clean_model, "reg_number": norm_hint_reg}, False
 
     vehicles = customer.get("vehicles") or []
     if not vehicles:
@@ -70,6 +97,13 @@ def _select_vehicle(
         v = vehicles[0]
         return {"model": v.get("model"), "reg_number": normalize_reg_number(v.get("reg_number"))}, False
 
+    text_match = _match_vehicle_in_text(vehicles, thread)
+    if text_match is not None:
+        return {
+            "model": text_match.get("model"),
+            "reg_number": normalize_reg_number(text_match.get("reg_number")),
+        }, False
+
     return {"model": None, "reg_number": norm_hint_reg}, True
 
 
@@ -85,8 +119,22 @@ class ServiceDeskAgent:
         """Run single-call extraction, deterministic tool checks, and idempotent booking."""
         deadline = time.monotonic() + self._settings.request_deadline_s
 
-        # 1. Extract and validate structured fields before any tool call.
-        llm_res = await self._llm.extract(thread, deadline=deadline)
+        # 1. Extract and validate structured fields before any booking/slot tool call.
+        try:
+            llm_res = await self._llm.extract(thread, deadline=deadline)
+        except LLMExtractionFailed as exc:
+            logger.warning("fallback_needs_human thread_id=%s reason=%s", thread.thread_id, exc)
+            return await self._conservative_fallback(thread, exc, deadline)
+        except ValidationError as exc:
+            logger.warning("fallback_needs_human thread_id=%s reason=%s", thread.thread_id, exc)
+            wrapped = LLMExtractionFailed(
+                f"Invalid extraction payload: {exc}",
+                llm_calls=1,
+                prompt_tokens=0,
+                completion_tokens=0,
+            )
+            return await self._conservative_fallback(thread, wrapped, deadline)
+
         ext: LLMExtraction = llm_res.extraction
 
         # 2. Resolve customer deterministically.
@@ -98,6 +146,7 @@ class ServiceDeskAgent:
             customer,
             ext.vehicle_reg_number_hint,
             ext.vehicle_model_hint,
+            thread,
         )
 
         # 4. Determine slot availability without ever choosing an unrequested slot.
@@ -112,7 +161,9 @@ class ServiceDeskAgent:
         ticket_id, booked_slot_id, booking_status, ticket_tool_failed = await self._book_ticket(
             thread_id=thread.thread_id,
             customer_id=customer_id,
-            ext=ext,
+            intent=ext.intent,
+            summary=ext.summary,
+            escalate=ext.escalation.escalate,
             booking_status=booking_status,
             candidate_slot_id=candidate_slot_id,
             deadline=deadline,
@@ -151,6 +202,58 @@ class ServiceDeskAgent:
                 "llm_calls": llm_res.llm_calls,
                 "prompt_tokens": llm_res.prompt_tokens,
                 "completion_tokens": llm_res.completion_tokens,
+            },
+        }
+        validate_ticket_schema(ticket)
+        return ticket
+
+    async def _conservative_fallback(
+        self, thread: ThreadInput, exc: LLMExtractionFailed, deadline: float
+    ) -> dict[str, Any]:
+        """Return a schema-valid needs_human=true ticket with zero slot booking."""
+        customer_id: str | None = None
+        try:
+            for phone in _candidate_phones(thread):
+                customer = await self._tools.lookup_customer_by_phone(phone, deadline=deadline)
+                if customer:
+                    customer_id = customer.get("customer_id")
+                    break
+        except MockToolsError:
+            customer_id = None
+
+        ticket_id, _, booking_status, _ = await self._book_ticket(
+            thread_id=thread.thread_id,
+            customer_id=customer_id,
+            intent="other",
+            summary="Model extraction unusable; routed to human review.",
+            escalate=False,
+            booking_status="awaiting_customer",
+            candidate_slot_id=None,
+            deadline=deadline,
+        )
+
+        ticket = {
+            "thread_id": thread.thread_id,
+            "customer_id": customer_id,
+            "intent": "other",
+            "vehicle": {"model": None, "reg_number": None},
+            "issue_category": "none",
+            "urgency": "medium",
+            "mood": "neutral",
+            "requested_slot": None,
+            "booking": {
+                "status": booking_status,
+                "slot_id": None,
+                "ticket_id": ticket_id,
+            },
+            "escalation": {"escalate": False, "reason": "none"},
+            "sales_lead": {"is_lead": False, "interest": "none", "evidence": []},
+            "injection_detected": False,
+            "needs_human": True,
+            "usage": {
+                "llm_calls": exc.llm_calls,
+                "prompt_tokens": exc.prompt_tokens,
+                "completion_tokens": exc.completion_tokens,
             },
         }
         validate_ticket_schema(ticket)
@@ -207,7 +310,9 @@ class ServiceDeskAgent:
         *,
         thread_id: str,
         customer_id: str | None,
-        ext: LLMExtraction,
+        intent: str,
+        summary: str,
+        escalate: bool,
         booking_status: str,
         candidate_slot_id: str | None,
         deadline: float,
@@ -216,10 +321,10 @@ class ServiceDeskAgent:
         create_payload = {
             "thread_id": thread_id,
             "customer_id": customer_id,
-            "intent": ext.intent,
+            "intent": intent,
             "slot_id": candidate_slot_id,
-            "summary": ext.summary,
-            "escalate": ext.escalation.escalate,
+            "summary": summary,
+            "escalate": escalate,
         }
 
         try:
@@ -233,7 +338,6 @@ class ServiceDeskAgent:
             return None, None, downgraded, True
 
         if outcome.slot_full_409:
-            # Slot became full between check and book; never select a different slot.
             fallback_payload = {**create_payload, "slot_id": None}
             try:
                 fallback = await self._tools.create_ticket(

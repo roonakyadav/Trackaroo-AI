@@ -151,8 +151,8 @@ class LLMExtraction(BaseModel):
     @model_validator(mode="after")
     def _enforce_slot_and_escalation_rules(self) -> "LLMExtraction":
         self.vehicle_reg_number_hint = normalize_reg_number(self.vehicle_reg_number_hint)
-        if self.slot_clarity != "clear" and self.requested_slot is not None:
-            # Never treat a partial or ambiguous mention as a clear bookable slot.
+        if self.slot_clarity in ("missing_window", "missing_date", "none") and self.requested_slot is not None:
+            # Never treat a partial or unrequested mention as a clear bookable slot.
             self.requested_slot = None
         if self.escalation.escalate and self.urgency != "high":
             self.urgency = "high"

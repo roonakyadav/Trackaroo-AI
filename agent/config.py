@@ -23,7 +23,8 @@ class Settings:
     tool_max_attempts: int = 5
     tool_backoff_base_s: float = 0.4
     llm_timeout_s: float = 25.0
-    llm_max_attempts: int = 2
+    llm_max_attempts: int = 6
+    tool_reserve_s: float = 18.0
     groq_base_url: str = "https://api.groq.com/openai/v1"
 
     @classmethod
@@ -50,6 +51,7 @@ class Settings:
             tool_max_attempts=int(os.getenv("TOOL_MAX_ATTEMPTS", "5")),
             tool_backoff_base_s=float(os.getenv("TOOL_BACKOFF_BASE_S", "0.4")),
             llm_timeout_s=float(os.getenv("LLM_TIMEOUT_S", "25.0")),
-            llm_max_attempts=int(os.getenv("LLM_MAX_ATTEMPTS", "2")),
+            llm_max_attempts=int(os.getenv("LLM_MAX_ATTEMPTS", "6")),
+            tool_reserve_s=float(os.getenv("TOOL_RESERVE_S", "18.0")),
             groq_base_url=(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1").strip().rstrip("/"),
         )

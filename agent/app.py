@@ -2,7 +2,7 @@
 from fastapi import FastAPI, HTTPException
 
 from agent.config import ConfigError, Settings
-from agent.llm import ExtractionLLM, GroqLLMClient, LLMTransportError, LLMValidationError
+from agent.llm import ExtractionLLM, GroqLLMClient
 from agent.schemas import ThreadInput
 from agent.service import ServiceDeskAgent
 from agent.tools_client import MockToolsClient
@@ -31,8 +31,6 @@ def create_app(
             return await service.process_thread(thread)
         except ConfigError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except (LLMValidationError, LLMTransportError) as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return app
 
