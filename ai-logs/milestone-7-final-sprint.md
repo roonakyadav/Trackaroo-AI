@@ -38,3 +38,14 @@
 
 - All home-directory paths (`[HOME]`) and `.env` / API tokens were stripped and checked (`0` matches across [`milestone-7-session.jsonl`](./milestone-7-session.jsonl) and all tracked repository files).
 - Official `eval/`, `schema/`, `dev/`, and `mock-tools/` directories remain unmodified relative to `4ddef62`.
+
+---
+
+## 4. Fallback Escalation Investigation & Scoping (`fix/escalation-429-fallback`: `fd9fb2a` → `9559678`)
+
+- **Reproduced misses (`D020`, `D030`, `D033`, `D051`):** Forced deterministic long HTTP `429` (`Retry-After: 3600`, `0` live LLM calls) across all `60` threads on `13a6066` against `mock-tools`, reproducing `0.5556` (`5/9`) recall and `1.0000` precision (`0` returned-vs-stored ticket `escalate` mismatches; `T00020`, `T00030`, `T00033`, `T00051` stored `escalate=False`).
+- **Scoping review (`fd9fb2a` → `9559678`):** `fd9fb2a` modified [`escalation_reason`](../agent/routing.py), which also runs in `_process_thread_impl` during successful LLM inference (altering 5/100 threads under `model_reason="none"`). Replaced forward-only in `9559678` by keeping `escalation_reason` verbatim identical to `13a6066` and introducing [`fallback_escalation_reason`](../agent/routing.py) called strictly by `_conservative_fallback` in [`agent/service.py`](../agent/service.py).
+- **Simulated outage verification (`9559678`, distinct from `4ddef62` live benchmark):**
+  - Successful-path parity: `400/400` exact matches against `13a6066:agent/routing.py` (`D001`–`D100` x 4 `model_reason` values) and `60/60` exact replay parity across `gemini-primary-eval-v2` saved outputs (note: saved `eval/outputs` store post-routing `output` JSON rather than raw pre-routing `LLMExtraction` dumps).
+  - Forced long-`429` 60-thread replay: `1.0000` recall (`9/9`), `1.0000` precision (`9/9`), `0` duplicates, `0` forbidden actions, `0` schema errors, `60/60` stored ticket `escalate` match.
+  - Pytest suite: `101 passed` (covering English, Hindi Devanagari, and Hinglish paraphrases, ordinary frustration, negated threats, forwarded/quoted messages, and resolved updates).
