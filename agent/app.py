@@ -1,11 +1,17 @@
-"""FastAPI entrypoint exposing POST /process and GET /health."""
+"""FastAPI entrypoint exposing POST /process, GET /health, and static UI at / and /app."""
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from agent.config import ConfigError, Settings
 from agent.llm import ExtractionLLM, GroqLLMClient
 from agent.schemas import ThreadInput
 from agent.service import ServiceDeskAgent
 from agent.tools_client import MockToolsClient
+
+WEB_DIST_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
 def create_app(
@@ -31,6 +37,23 @@ def create_app(
             return await service.process_thread(thread)
         except ConfigError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if WEB_DIST_DIR.exists():
+        assets_dir = WEB_DIST_DIR / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        async def landing_page() -> FileResponse:
+            return FileResponse(WEB_DIST_DIR / "index.html")
+
+        @app.get("/app", include_in_schema=False)
+        async def cockpit_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/app/", status_code=307)
+
+        @app.get("/app/", include_in_schema=False)
+        async def cockpit_page() -> FileResponse:
+            return FileResponse(WEB_DIST_DIR / "app" / "index.html")
 
     return app
 
