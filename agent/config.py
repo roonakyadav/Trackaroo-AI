@@ -1,0 +1,55 @@
+"""Runtime configuration loaded from environment variables and optional .env."""
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+class ConfigError(ValueError):
+    """Raised when required provider or runtime configuration is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Immutable configuration for the Service Desk Agent."""
+
+    llm_provider: str
+    llm_model: str
+    llm_api_key: str
+    mock_tools_url: str
+    request_deadline_s: float = 110.0
+    tool_timeout_s: float = 8.0
+    tool_max_attempts: int = 5
+    tool_backoff_base_s: float = 0.4
+    llm_timeout_s: float = 25.0
+    llm_max_attempts: int = 2
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+
+    @classmethod
+    def from_env(cls, env_file: Path | None = None) -> "Settings":
+        """Load settings from process environment, falling back to .env if unset."""
+        dotenv_path = env_file or (Path(__file__).resolve().parent.parent / ".env")
+        if dotenv_path.exists():
+            load_dotenv(dotenv_path=dotenv_path, override=False)
+
+        provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
+        model = (os.getenv("LLM_MODEL") or "llama-3.1-8b-instant").strip()
+        api_key = (os.getenv("LLM_API_KEY") or "").strip()
+        if not api_key and provider == "groq":
+            api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+        mock_tools_url = (os.getenv("MOCK_TOOLS_URL") or "http://127.0.0.1:8081").strip().rstrip("/")
+
+        return cls(
+            llm_provider=provider,
+            llm_model=model,
+            llm_api_key=api_key,
+            mock_tools_url=mock_tools_url,
+            request_deadline_s=float(os.getenv("REQUEST_DEADLINE_S", "110.0")),
+            tool_timeout_s=float(os.getenv("TOOL_TIMEOUT_S", "8.0")),
+            tool_max_attempts=int(os.getenv("TOOL_MAX_ATTEMPTS", "5")),
+            tool_backoff_base_s=float(os.getenv("TOOL_BACKOFF_BASE_S", "0.4")),
+            llm_timeout_s=float(os.getenv("LLM_TIMEOUT_S", "25.0")),
+            llm_max_attempts=int(os.getenv("LLM_MAX_ATTEMPTS", "2")),
+            groq_base_url=(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1").strip().rstrip("/"),
+        )
