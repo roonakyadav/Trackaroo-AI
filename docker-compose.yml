@@ -18,7 +18,7 @@ services:
     environment:
       - MOCK_TOOLS_URL=http://mock-tools:8081
       - LLM_PROVIDER=${LLM_PROVIDER:-groq}
-      - LLM_MODEL=${LLM_MODEL:-llama-3.1-8b-instant}
+      - LLM_MODEL=${LLM_MODEL:-openai/gpt-oss-120b}
       - LLM_API_KEY=${LLM_API_KEY:-}
     depends_on:
       - mock-tools

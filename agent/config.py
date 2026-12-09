@@ -34,7 +34,7 @@ class Settings:
             load_dotenv(dotenv_path=dotenv_path, override=False)
 
         provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
-        model = (os.getenv("LLM_MODEL") or "llama-3.1-8b-instant").strip()
+        model = (os.getenv("LLM_MODEL") or "openai/gpt-oss-120b").strip()
         api_key = (os.getenv("LLM_API_KEY") or "").strip()
         if not api_key and provider == "groq":
             api_key = (os.getenv("GROQ_API_KEY") or "").strip()

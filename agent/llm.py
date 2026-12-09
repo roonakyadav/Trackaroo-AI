@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 import json
+import logging
 import time
 from typing import Protocol
 
@@ -9,6 +10,8 @@ import httpx
 
 from agent.config import ConfigError, Settings
 from agent.schemas import LLMExtraction, ThreadInput
+
+logger = logging.getLogger("trackaroo.llm")
 
 
 class LLMValidationError(RuntimeError):
@@ -185,8 +188,15 @@ class GroqLLMClient:
 
                 if resp.status_code == 429 or resp.status_code >= 500:
                     last_error = LLMTransportError(f"Groq HTTP {resp.status_code}")
+                    retry_after = _parse_retry_after(resp.headers.get("retry-after"))
+                    logger.warning(
+                        "groq_transient_error thread_id=%s status=%s attempt=%s retry_after=%s",
+                        thread.thread_id,
+                        resp.status_code,
+                        attempt + 1,
+                        retry_after,
+                    )
                     if attempt + 1 < self._settings.llm_max_attempts:
-                        retry_after = _parse_retry_after(resp.headers.get("retry-after"))
                         wait_s = retry_after if retry_after is not None else 1.0 * (2**attempt)
                         await _sleep_bounded(wait_s, deadline)
                         continue

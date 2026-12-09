@@ -82,7 +82,7 @@ def _extraction_json(**overrides):
 def _settings(**overrides) -> Settings:
     defaults = dict(
         llm_provider="groq",
-        llm_model="llama-3.1-8b-instant",
+        llm_model="openai/gpt-oss-120b",
         llm_api_key="test-key-not-used",
         mock_tools_url="http://mock-tools.test",
         request_deadline_s=30.0,
@@ -157,7 +157,7 @@ def test_changed_date_and_groq_json_client_single_call():
             200,
             json={
                 "id": "chatcmpl-test",
-                "model": "llama-3.1-8b-instant",
+                "model": "openai/gpt-oss-120b",
                 "choices": [{"message": {"role": "assistant", "content": json.dumps(extraction)}}],
                 "usage": {"prompt_tokens": 420, "completion_tokens": 95},
             },

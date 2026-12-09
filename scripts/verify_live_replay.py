@@ -78,7 +78,7 @@ class _StubGroqHandler(BaseHTTPRequestHandler):
             return
         resp = {
             "id": "stub-chatcmpl",
-            "model": req_body.get("model", "llama-3.1-8b-instant"),
+            "model": req_body.get("model", "openai/gpt-oss-120b"),
             "choices": [{"message": {"role": "assistant", "content": json.dumps(chosen)}}],
             "usage": {"prompt_tokens": 350, "completion_tokens": 80},
         }
@@ -112,7 +112,7 @@ def main() -> None:
         {
             "MOCK_TOOLS_URL": TOOLS_URL,
             "LLM_PROVIDER": "groq",
-            "LLM_MODEL": "llama-3.1-8b-instant",
+            "LLM_MODEL": "openai/gpt-oss-120b",
             "LLM_API_KEY": "local-stub-for-mock-tools-replay",
             "GROQ_BASE_URL": f"http://127.0.0.1:{stub_port}/openai/v1",
         }
