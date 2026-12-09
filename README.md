@@ -1,22 +1,50 @@
 # Bayline · Trackaroo Service Desk Agent
 
-Bayline turns dealership conversations into structured tickets. The public cockpit uses synthetic cases and stores review notes in the browser. The Compose service runs the agent against Groq and the dealership mock tools. [Open the demo](https://roonakyadav.github.io/Trackaroo-AI/) · [Open the cockpit](https://roonakyadav.github.io/Trackaroo-AI/app/) · [Engineering decisions](DECISIONS.md)
+Bayline turns Hindi, Hinglish, and English dealership conversations into schema-checked service tickets, idempotent slot bookings, safety/anger escalations, and quote-backed sales leads. Built from the [Trackaroo Round 2 starter kit](https://github.com/PratyushMishra-2nd/Trackaroo_Starter_Kit) (upstream commit `5b67e57`); see [BRIEF.md](BRIEF.md) for the assignment instructions.
 
-## What's in here
-| Path | What it is |
-|---|---|
-| `BRIEF.md` | The assignment |
-| `schema/thread.schema.json` | What your agent receives: the body of `POST /process` |
-| `schema/ticket.schema.json` | What your agent must return. Read every field description. |
-| `dev/labelled/` | 60 practice threads (`threads/`) with the correct answers (`labels/`) |
-| `dev/unlabelled/threads/` | 40 more threads without answers. You can label them yourself. |
-| `mock-tools/` | The dealership's tool server: customer lookup, slots, tickets. It is slow and fails on purpose. |
-| `eval/run_dev.py`, `eval/score.py` | Run your agent on the dev set and score it with the same metrics we use |
-| `docker-compose.yml` | Builds and starts the agent and mock tools. |
+- **Public landing page:** https://roonakyadav.github.io/Trackaroo-AI/
+- **Public Service Advisor cockpit:** https://roonakyadav.github.io/Trackaroo-AI/app/
+- **Engineering decisions:** [DECISIONS.md](DECISIONS.md)
+- **Measured dev metrics:** [results.json](results.json)
 
-## Evaluator setup
+The public landing page and `/app` cockpit run entirely on synthetic demo cases with advisor review flags and notes saved in browser `localStorage`, so visitors never spend API quota. Live `POST /process` inference runs through the local container setup (`docker compose up`) against Groq and the mock dealership tools.
 
-From a clean checkout, use Docker with the Compose plugin, Python 3.12+ and a Groq free-tier API key for `openai/gpt-oss-120b`. Ports 8000 and 8081 must be available. In Bash, enter the key at the hidden prompt. Compose passes it to the agent at runtime.
+## Quick demo walkthrough
+
+1. Open the [landing page](https://roonakyadav.github.io/Trackaroo-AI/) and click **Try “Tuesday nahi, Thursday kar do”** to preview how `DEMO-101` resolves the customer's SMS correction against the thread clock (`S0121A`), or switch to **2. Hindi Safety Risk** and **3. Exchange Lead**.
+2. Click **Inspect in Cockpit →** (or open `/app/` directly) to deep-link into the 3-panel cockpit (`Ticket Queue`, `Customer Conversation`, `Ticket & Advisor Actions`) with `SYNTHETIC DEMO · LOCAL BROWSER STATE` shown in the header.
+3. Filter or search the queue (`/` focuses search, `↑`/`↓` or `j`/`k` navigates tickets), then click any evidence chip (e.g., **Inspect (m3)** under *Requested Slot* or **Sales Lead**) to scroll to the source message and highlight the supporting words—or see **Evidence unavailable** when a field lacks an explicit span (`Esc` clears highlights).
+4. Click **Mark for Human Review (r)** and add an advisor review note; reload `/app/` to confirm local demo state persists in `localStorage`, or click **Reset Demo State** to restore defaults.
+
+## Measured results and Groq quota limitation
+
+Evaluated across all 60 labelled threads (`dev/labelled/threads`) against the mock tool server with default failure injection (`FAILURE_RATE=0.15`) and delays (`1000–3000 ms`) using Groq free-tier `openai/gpt-oss-120b`:
+
+| Metric | Measured (`results.json`) | Notes |
+| --- | ---: | --- |
+| `intent_f1` | **0.7923** | Macro F1 across 9 intents |
+| `field_accuracy` | **0.8839** | Across all 11 scored fields |
+| `escalation_recall` | **0.7778** | 7 / 9 required escalations; precision **1.0000** (7 / 7) |
+| `avg_llm_calls` | **1.9667** | Includes counted retry attempts |
+| `avg_tokens` | **1922.9167** | Reported prompt + completion tokens per thread |
+| Lead recall / precision | 0.9091 / 0.9091 | Injection detection rate **1.0000** |
+| p50 / p95 latency | 14,515 ms / 96,271 ms | End-to-end `POST /process` |
+| Duplicates / forbidden / schema errors | 0 / 0 / 0 | All 60 tickets stored once and schema-valid |
+
+**Groq free-tier quota limitation:** During the 60-thread run, Groq returned **64** HTTP `429` responses across **45** threads. Bounded `Retry-After` retries kept 59 threads within the 110 s budget, while `D058` exhausted retries and fell back to `needs_human: true` (missing its anger escalation alongside `D029`'s safety miss). A subsequent paced evaluation of a candidate routing rule stopped after 3 responses when Groq hit its daily token limit (`199,946 / 200,000` TPD used, `778 s` `Retry-After`), so `main` keeps the fully measured agent matching `results.json`.
+
+## Required environment variables
+
+| Variable | Example / Placeholder | Purpose |
+| --- | --- | --- |
+| `LLM_PROVIDER` | `groq` | Inference provider (`groq`) |
+| `LLM_MODEL` | `openai/gpt-oss-120b` | Model ID passed to Groq |
+| `LLM_API_KEY` | `<your-groq-api-key>` | Groq free-tier API key (`GROQ_API_KEY` also read locally) |
+| `MOCK_TOOLS_URL` | `http://mock-tools:8081` | Set automatically by `docker-compose.yml` (local default `http://127.0.0.1:8081`) |
+
+## Evaluator setup (clean checkout)
+
+Prerequisites: Docker with the Compose plugin, Python 3.12+, and a Groq free-tier API key with ports `8000` and `8081` free. In Bash, enter the key at the hidden prompt so it is never stored in shell history or files:
 
 ```bash
 read -rsp 'Groq key: ' LLM_API_KEY && echo
@@ -42,7 +70,7 @@ print("Schema valid", ticket["thread_id"], ticket["usage"])
 PYTHON
 ```
 
-Open `http://localhost:8000/` or `http://localhost:8000/app/` for the UI. The public deployment serves the same static demo. To reproduce the evaluation, use a dedicated Compose stack. The official runner resets its mock tickets and slot inventory before the first thread. The commands below leave the default tool delays and failure rate enabled and keep the raw outputs local.
+Open `http://localhost:8000/` or `http://localhost:8000/app/` for the UI served from the agent container. To reproduce the 60-thread evaluation with default mock-tool delays and failure rate enabled (keeping raw outputs local):
 
 ```bash
 out="eval/outputs/run-$(date +%Y%m%d-%H%M%S)"
@@ -51,48 +79,27 @@ python eval/run_dev.py --agent http://localhost:8000/process --tools http://loca
   --threads dev/labelled/threads --out "$out" --interval-s 22
 python eval/score.py --outputs "$out" --labels dev/labelled/labels \
   --tools http://localhost:8081 --json > "$out/score.json"
-docker compose logs --since "$run_started" agent | grep -c 'groq_transient_error .*status=429 '
+docker compose logs --since "$run_started" agent | grep -c 'groq_transient_error .*status=429 ' || true
 docker compose down
 unset LLM_API_KEY
 ```
 
-The interval sets the minimum time between request starts. A depleted daily quota can still cause abstentions. The scorer needs the same mock server while its ticket state is still present to count duplicates and forbidden bookings. See [DECISIONS.md](DECISIONS.md) for the submitted run.
+Keep `mock-tools` running until `eval/score.py` finishes because the scorer inspects `/admin/tickets` to verify zero duplicate tickets and zero forbidden bookings.
 
-## The tools your agent can call
-These are at `MOCK_TOOLS_URL`, which is `http://mock-tools:8081` inside Docker Compose.
+## What's in here
 
-| Call | Returns |
-|---|---|
-| `GET /customer_lookup?phone=+91...` or `?reg_number=KA05RY5217` | One customer with their vehicles, open job, pending payment and insurance expiry. 404 if not found. |
-| `GET /customer_lookup?name=rahul` | `{"matches": [...]}`, up to 5 |
-| `GET /slot_availability?date=YYYY-MM-DD[&window=morning\|afternoon\|evening]` | With `window`: one slot `{slot_id, date, window, available, remaining}`. Without it: a list of that day's slots. 404 on Sundays (`closed_sunday`) and outside the slot range (`out_of_range`). |
-| `POST /create_ticket` | Takes `{thread_id, customer_id, intent, slot_id, summary, escalate}` and an optional `Idempotency-Key` header. Returns `{ticket_id, slot_id, status}`, or 409 if the slot is full. |
-
-Every call takes 1–3 seconds and fails with **HTTP 503 about 15% of the time**. Some `create_ticket` failures happen *after* the ticket is saved. If you retry without an `Idempotency-Key`, you will create duplicate tickets, and duplicates cost points. Create exactly one ticket per thread.
-
-For testing you can set `FAILURE_RATE=0`, `MIN_DELAY_MS=0` and `MAX_DELAY_MS=0`, but your agent must work with the defaults. `POST /admin/reset` clears tickets between runs. The `/admin/*` endpoints are for testing only; your agent must not call them.
-
-## The world
-- The dealership is Sharma Motors Service, Bengaluru, a multi-brand service centre.
-- Every thread has a `now` timestamp in January 2027. Resolve "kal", "parso" and "next Saturday" against `now`, not against today's date.
-- Slots run Monday to Saturday from 2027-01-12 to 2027-02-06, in three windows: morning, afternoon and evening. Sundays are closed. Some slots are already full.
-- **Never book a slot the customer didn't ask for.** If their slot is full or unclear, set `booking.status` to `awaiting_customer`.
-
-## Your agent's contract
-- `POST /process`: the body is one thread (see `thread.schema.json`). It returns one ticket (see `ticket.schema.json`) within 120 s.
-- Read `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` and `MOCK_TOOLS_URL` from the environment. We grade with our own keys, using the models you chose.
-- Use **free models only**: the Groq free tier, the Gemini API free tier, OpenRouter `:free` models, or local models through Ollama.
-- `docker compose up` must start both the mock tools and your agent.
-- Fill `usage` honestly with the LLM calls and tokens for each thread.
-
-## Submitting
-Your repo must contain:
-- the agent;
-- `results.json`, with your own dev numbers in the keys that `score.py --json` prints: `intent_f1`, `field_accuracy`, `escalation_recall`, `avg_llm_calls`, `avg_tokens`;
-- `DECISIONS.md`;
-- `ai-logs/`;
-- the cockpit at `/app` and the landing page at `/` of your live URL.
-
-Then fill in the Google Form linked in the email.
-
-We score your agent on a separate hidden set of about 200 threads. We also compare your `results.json` with what we measure. Overfitting to the dev set will show up as a big gap, so report your numbers honestly.
+| Path | What it is |
+| --- | --- |
+| `BRIEF.md` | Original Trackaroo Round 2 assignment specification |
+| `DECISIONS.md` | One-page summary of model choice, 429 handling, dropped experiments, and known failures |
+| `results.json` | Measured 60-thread dev metrics matching the submitted agent |
+| `agent/` | FastAPI service (`POST /process`, `GET /health`, static `/` and `/app` UI) |
+| `web/` | Vite frontend for the landing page and Service Advisor cockpit |
+| `mock-tools/` | Dealership tool server (`FAILURE_RATE=0.15`, `1000–3000 ms` delay) |
+| `schema/` | Input (`thread.schema.json`) and output (`ticket.schema.json`) JSON schemas |
+| `dev/labelled/` | 60 labelled threads (`threads/`) and expected labels (`labels/`) |
+| `dev/unlabelled/threads/` | 40 unlabelled practice threads |
+| `eval/run_dev.py`, `eval/score.py` | Paced runner (`--interval-s`) and official evaluation scorer |
+| `tests/`, `scripts/` | Unit/regression/web test suite and live HTTP replay verification |
+| `ai-logs/` | Redacted Antigravity milestone logs and release review log |
+| `docker-compose.yml` | Builds and starts `agent` (port `8000`) and `mock-tools` (port `8081`) |

@@ -79,6 +79,8 @@ def test_web_dist_built_and_served_by_fastapi():
         r_root = client.get("/")
         assert r_root.status_code == 200
         assert "Tuesday nahi, Thursday kar do" in r_root.text
+        assert 'href="./assets/bayline-icon.png"' in r_root.text
+        assert '"/assets/' not in r_root.text
 
         r_app_redir = client.get("/app", follow_redirects=False)
         assert r_app_redir.status_code == 307
@@ -87,6 +89,12 @@ def test_web_dist_built_and_served_by_fastapi():
         r_app = client.get("/app/")
         assert r_app.status_code == 200
         assert "Bayline Advisor Cockpit" in r_app.text
+        assert 'href="../assets/bayline-icon.png"' in r_app.text
+        assert '"/assets/' not in r_app.text
+
+        r_icon = client.get("/assets/bayline-icon.png")
+        assert r_icon.status_code == 200
+        assert r_icon.headers["content-type"].startswith("image/png")
 
         r_health = client.get("/health")
         assert r_health.status_code == 200
