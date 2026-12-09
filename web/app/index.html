@@ -20,12 +20,19 @@
     <header class="cockpit-header">
       <div class="cockpit-brand">
         <h1>Bayline Advisor Desk</h1>
-        <span class="demo-banner-pill" title="Sample customer messages saved locally in your browser">
+        <span
+          class="demo-banner-pill"
+          id="api-status-pill"
+          title="Sample customer messages saved locally in your browser"
+        >
           SAMPLE DEMO · SAVED IN BROWSER
         </span>
       </div>
       <div class="cockpit-header-actions">
         <a class="header-link" href="../">&larr; Overview</a>
+        <button type="button" class="header-btn header-btn--accent" id="open-workbench-btn">
+          Live Thread Workbench
+        </button>
         <button type="button" class="header-btn" id="reset-demo-btn">Reset Sample Cases</button>
       </div>
     </header>
@@ -88,6 +95,67 @@
         <div class="panel-scroll" id="actions-scroll"></div>
       </aside>
     </main>
+
+    <dialog id="workbench-dialog" class="workbench-dialog" aria-labelledby="workbench-title">
+      <div class="workbench-modal-head">
+        <div>
+          <h1 id="workbench-title" class="workbench-modal-title">Live Thread Workbench</h1>
+          <p class="workbench-modal-sub">
+            Validate a <span class="mono">thread.schema.json</span> payload and run same-origin
+            <span class="mono">POST /process</span>.
+          </p>
+        </div>
+        <button type="button" class="dialog-close-btn" id="close-workbench-btn">Close</button>
+      </div>
+
+      <div id="workbench-api-status" class="workbench-api-status" role="status" aria-live="polite">
+        Checking local container API...
+      </div>
+
+      <div class="workbench-template-row" role="group" aria-label="Load starter thread JSON">
+        <span class="workbench-template-label">Prefill:</span>
+        <button type="button" class="template-btn" data-template="DEMO-101">Date Correction</button>
+        <button type="button" class="template-btn" data-template="DEMO-102">Hindi Safety</button>
+        <button type="button" class="template-btn" data-template="DEMO-103">Exchange Lead</button>
+        <label class="template-btn file-upload-label" for="workbench-file-input">
+          Upload .json
+          <input type="file" id="workbench-file-input" class="visually-hidden" accept=".json,application/json" />
+        </label>
+      </div>
+
+      <form id="workbench-form" class="workbench-form" novalidate>
+        <label for="workbench-json" class="search-label">
+          Thread JSON (<span class="mono">thread.schema.json</span>) <span aria-hidden="true">*</span>
+        </label>
+        <p id="workbench-help" class="workbench-help">
+          Required keys: <span class="mono">thread_id</span>, <span class="mono">dealership</span>,
+          <span class="mono">now</span> (ISO 8601), and <span class="mono">messages[]</span>.
+        </p>
+        <textarea
+          id="workbench-json"
+          name="thread_json"
+          class="workbench-textarea mono"
+          rows="11"
+          spellcheck="false"
+          autocapitalize="none"
+          autocorrect="off"
+          required
+          aria-describedby="workbench-help workbench-state"
+          autofocus
+        ></textarea>
+
+        <div id="workbench-state" class="workbench-state" role="status" aria-live="polite" data-state="idle">
+          Paste or load a valid thread JSON, then click Process Thread.
+        </div>
+
+        <div class="workbench-form-actions">
+          <button type="button" class="template-btn" id="validate-thread-btn">Check Thread Schema</button>
+          <button type="submit" class="workbench-submit-btn" id="submit-thread-btn">
+            Process Thread (POST /process)
+          </button>
+        </div>
+      </form>
+    </dialog>
 
     <div class="visually-hidden" id="sr-status" aria-live="polite"></div>
     <script type="module" src="../src/cockpit.js"></script>

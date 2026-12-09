@@ -17,8 +17,8 @@
 ![Field Accuracy](https://img.shields.io/badge/Field_Accuracy-0.9712-146c43?style=flat-square)
 ![Escalation Recall](https://img.shields.io/badge/Escalation_Recall-100%25_(9%2F9)-146c43?style=flat-square)
 ![Duplicates](https://img.shields.io/badge/Duplicate_Tickets-0-154d92?style=flat-square)
-![Schema Errors](https://img.shields.io/badge/Schema_Invalid-0-154d92?style=flat-square)
-![Stack](https://img.shields.io/badge/Stack-FastAPI_%C2%B7_Vite_%C2%B7_Groq_%C2%B7_Gemini-2b2f36?style=flat-square)
+![Avg Calls](https://img.shields.io/badge/Avg_LLM_Calls-1.3667-154d92?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-FastAPI_%C2%B7_Vite_%C2%B7_Gemini_%C2%B7_Groq-2b2f36?style=flat-square)
 
 </div>
 
@@ -26,7 +26,7 @@
 
 **Bayline** converts messy Hindi, Hinglish, and English dealership conversations across WhatsApp and SMS into schema-validated service tickets, idempotent bay bookings, immediate roadside/legal escalations, and quote-backed sales leads.
 
-> **Public UI vs. Local Container API:** The live [landing page](https://roonakyadav.github.io/Trackaroo-AI/) and [`/app/` Advisor Desk](https://roonakyadav.github.io/Trackaroo-AI/app/) run on **synthetic sample threads** with team handover flags/notes saved in browser `localStorage` so visitors never spend API quota. Live `POST /process` inference runs through `docker compose up` against Groq (`openai/gpt-oss-120b` primary), optional Gemini fallback (`gemini-3.1-flash-lite`), and the dealership tool server.
+> **Public UI vs. Local Container API:** The live [landing page](https://roonakyadav.github.io/Trackaroo-AI/) and [`/app/` Advisor Desk](https://roonakyadav.github.io/Trackaroo-AI/app/) run on **synthetic sample threads** with team handover flags/notes saved in browser `localStorage` so visitors never spend API quota. Running locally via `docker compose up` enables the **Live Thread Workbench** inside `/app/` to validate any `thread.schema.json` payload, call same-origin `POST /process` against `gemini-3.1-flash-lite` (or `groq` if configured), and display the live ticket, elapsed latency, token usage, and verbatim chat evidence.
 
 <p align="center">
   <a href="https://roonakyadav.github.io/Trackaroo-AI/">
@@ -76,53 +76,55 @@ Designed for non-technical dealership service advisors working on laptops all da
 1. **Try the live correction:** Open the [landing page](https://roonakyadav.github.io/Trackaroo-AI/) and click **Try “Tuesday nahi, Thursday kar do”** to preview `DEMO-101` resolving relative dates against the thread clock (`S0121A`), or switch to **2. Hindi Safety Risk** and **3. Exchange Lead**.
 2. **Deep-link to the Advisor Desk:** Click **Inspect in Cockpit →** (or open [`/app/`](https://roonakyadav.github.io/Trackaroo-AI/app/) directly) to open the 3-panel workspace (`Customer Messages`, `Messages`, `What To Do Next`) clearly marked `SAMPLE DEMO · SAVED IN BROWSER`.
 3. **Verify evidence in one click:** Filter or search the customer list (`/` focuses search, `↑`/`↓` or `j`/`k` steps through cases), then click **See in chat** on any detail card—or see **No quote in chat** when matched from customer profile data (`Esc` clears highlights).
-4. **Save team handover notes:** Click **Flag for Follow-up / Manager** (`r`) and add a handover note; reload `/app/` to confirm local browser persistence or click **Reset Sample Cases** to restore defaults. Raw `ticket.schema.json` JSON and token telemetry stay collapsed under *Technical details* at the bottom.
+4. **Save team handover notes & run live threads locally:** Click **Flag for Follow-up / Manager** (`r`) and add a handover note; reload `/app/` to confirm local browser persistence or click **Reset Sample Cases** to restore defaults. When running locally (`http://localhost:8000/app/`), click **Live Thread Workbench** to paste or upload any `thread.schema.json` file, validate it, run `POST /process`, and inspect the real ticket, elapsed time, and usage. Raw `ticket.schema.json` JSON and token telemetry stay collapsed on sample cases and expand for live runs.
 
 ---
 
-## Architecture & Rate-Limit Failover
+## Architecture & Provider Routing
 
 ```mermaid
 flowchart LR
-    T["WhatsApp / SMS Thread<br/>(POST /process)"] --> C{"Groq Cooldown<br/>Active?"}
-    C -- "No" --> G["Groq Primary<br/>openai/gpt-oss-120b"]
-    G -- "200 Valid JSON" --> R["Deterministic Escalation Guard<br/>(agent/routing.py)"]
-    G -- "Short 429 (<=10s)" --> G1["1 Bounded Retry"]
-    G1 -- "200 Valid JSON" --> R
-    G1 -- "429 / 5xx / Invalid" --> M["Gemini Fallback (Opt-in)<br/>gemini-3.1-flash-lite"]
-    G -- "Long 429 (>10s)<br/>Cache Retry-After" --> M
-    C -- "Yes (Skip Groq)" --> M
-    M -- "200 Valid JSON" --> R
-    M -- "Both Fail" --> F["needs_human=true Fallback<br/>(Preserves Safety/Anger/Legal)"]
+    T["WhatsApp / SMS Thread<br/>(POST /process)"] --> P{"LLM_PROVIDER"}
+    P -- "gemini (default)" --> GM["Gemini Primary<br/>gemini-3.1-flash-lite"]
+    GM -- "200 Valid JSON" --> R["Deterministic Escalation Guard<br/>(agent/routing.py)"]
+    GM -- "503 / Timeout / Short 429" --> GM
+    GM -- "Exhausted / Long 429" --> F["needs_human=true Fallback<br/>(Preserves Safety/Anger/Legal)"]
+    P -- "groq (optional)" --> G["Groq Primary<br/>openai/gpt-oss-120b"]
+    G -- "200 Valid JSON" --> R
+    G -- "429 / 5xx / Invalid" --> GF{"GEMINI_API_KEY<br/>set?"}
+    GF -- "Yes" --> GM
+    GF -- "No" --> F
     R --> MT["Mock Tools (Idempotency-Key)<br/>customer_lookup · slot_availability · create_ticket"]
     F --> MT
     MT --> OUT["Validated ticket.schema.json<br/>(< 120s budget · Honest Usage)"]
 ```
 
-- **Groq-only grading mode:** When `GEMINI_API_KEY` is omitted, `FailoverLLMClient` delegates directly to `GroqLLMClient` with bounded `Retry-After` retries under the `110 s` deadline (`18 s` tool reserve).
-- **Idempotent tool safety:** `MockToolsClient` validates all extractions before any booking call, never substitutes unapproved slots, and reuses `trackaroo:<thread_id>` as `Idempotency-Key` so `503`-after-save retries never create duplicate tickets.
+- **Standard evaluator mode (recommended):** Uses only the four standard environment variables (`LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.1-flash-lite`, `LLM_API_KEY`, `MOCK_TOOLS_URL`). On Gemini's free tier (`15 RPM`, `250K TPM`, `500 RPD`), 200 hidden threads fit comfortably under daily request and token budgets when paced at `--interval-s 5`–`8`.
+- **Preserved Groq & optional fallback mode:** Setting `LLM_PROVIDER=groq` and `LLM_MODEL=openai/gpt-oss-120b` keeps the Groq primary path (`8K TPM`, `200K TPD`) intact, with optional `GEMINI_API_KEY` failover and `Retry-After` cooldown skipping.
+- **Idempotent tool safety & concurrent replay:** `ServiceDeskAgent` validates extractions before booking, coalesces simultaneous in-flight replays per `thread_id`, never substitutes unapproved slots, and keys `POST /create_ticket` with `trackaroo:<thread_id>` so `503`-after-save retries never create duplicate tickets.
 
 ---
 
 ## Measured Dev Evaluation
 
-Scored across all **60 labelled threads** (`dev/labelled/threads`) against `mock-tools` with default failure injection (`FAILURE_RATE=0.15`, `1000–3000 ms` delay) using `eval/run_dev.py --interval-s 8` and `eval/score.py`:
+Scored across all **60 labelled threads** (`dev/labelled/threads`) against `mock-tools` with default failure injection (`FAILURE_RATE=0.15`, `1000–3000 ms` delay) using `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.1-flash-lite`, `eval/run_dev.py --interval-s 8`, and `eval/score.py`:
 
 | Metric | Measured (`results.json`) | Target / Notes |
 | --- | ---: | --- |
 | `intent_f1` | **0.9548** | Macro F1 across 9 intents (`reschedule` **1.0000**) |
-| `field_accuracy` | **0.9712** | Across all 11 official scored fields |
+| `field_accuracy` | **0.9712** | Across all 11 official scored fields (`booking` **0.9833**) |
 | `escalation_recall` | **1.0000** | **9 / 9** required escalations · precision **1.0000** |
-| `avg_llm_calls` | **1.2000** | Target `<= 3.0` · counts attempts across both providers |
-| `avg_tokens` | **1939.5833** | Target `<= 4,000` · reported input + output tokens |
+| `avg_llm_calls` | **1.3667** | Target `<= 3.0` · **60 / 60** served by `gemini-3.1-flash-lite` |
+| `avg_tokens` | **1933.7333** | Target `<= 4,000` · reported input + output tokens |
 | Lead recall / precision | 1.0000 / 0.8462 | Injection detection rate **1.0000** |
-| Latency p50 / p95 | 9,645 ms / 33,651 ms | End-to-end `POST /process` (`< 120 s`) |
-| Duplicates / forbidden / schema errors | **0 / 0 / 0** | All 60 tickets stored once and schema-valid |
+| Latency p50 / p95 | 12,782 ms / 59,751 ms | End-to-end `POST /process` (`< 120 s`) |
+| 429s / Duplicates / Forbidden / Schema errors | **0 / 0 / 0 / 0** | `3` `503` retries + `19` timeout retries · `0` HTTP errors |
 
 <details>
-<summary><strong>Provider quota behavior &amp; Groq-only comparison</strong></summary>
+<summary><strong>Provider behavior, 200-thread capacity &amp; Groq comparison</strong></summary>
 
-During the 60-thread run, Groq hit its daily token limit immediately on `D001` (`Retry-After: 479 s`) and again on `D035` (`Retry-After: 988 s`). The agent failed over immediately without stalling, skipped Groq during each cooldown window, and completed all 60 extractions on `gemini-3.1-flash-lite`. When `GEMINI_API_KEY` is omitted, the agent uses the Groq-only path (the pre-fallback Groq-only baseline scored `0.7923` intent F1, `0.8839` field accuracy, and `0.7778` escalation recall with `64` HTTP `429`s).
+- **Gemini primary (`gemini-3.1-flash-lite`):** Served all **60 / 60** extractions with **0** `429` rate-limit responses (`3` transient `503`s and `19` `25 s` read-timeout retries recovered cleanly within the `110 s` budget). Standard AI Studio free-tier limits (`15 RPM`, `250K TPM`, `500 RPD`) accommodate **200 hidden threads** (`~200–275` requests, `~26K` input TPM peak) with `--interval-s 5`–`8`.
+- **Groq (`openai/gpt-oss-120b`):** Preserved for `LLM_PROVIDER=groq`, but free-tier limits (`8,000 TPM`, `200,000 TPD`) make a 200-thread run (`~390K` tokens) exceed the daily token cap (a Groq-only 60-thread baseline scored `0.7923` intent F1, `0.8839` field accuracy, and `0.7778` escalation recall with `64` HTTP `429`s).
 
 </details>
 
@@ -132,23 +134,22 @@ During the 60-thread run, Groq hit its daily token limit immediately on `D001` (
 
 ### Environment Variables
 
-| Variable | Example / Placeholder | Purpose |
+| Variable | Example / Default | Purpose |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `groq` | Primary inference provider (`groq`) |
-| `LLM_MODEL` | `openai/gpt-oss-120b` | Primary Groq model ID |
-| `LLM_API_KEY` | `<your-groq-api-key>` | Groq free-tier API key (`GROQ_API_KEY` also read locally) |
-| `GEMINI_API_KEY` | `<your-gemini-api-key>` | Optional AI Studio key enabling fast failover on long Groq `429`s |
-| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Optional Gemini fallback model (default `gemini-3.1-flash-lite`) |
+| `LLM_PROVIDER` | `gemini` | Primary inference provider (`gemini` default, or `groq`) |
+| `LLM_MODEL` | `gemini-3.1-flash-lite` | Primary model ID (`gemini-3.1-flash-lite`, or `openai/gpt-oss-120b` for `groq`) |
+| `LLM_API_KEY` | `<your-gemini-api-key>` | Provider API key for `LLM_PROVIDER` |
 | `MOCK_TOOLS_URL` | `http://mock-tools:8081` | Set automatically by `docker-compose.yml` (`http://127.0.0.1:8081` locally) |
+| `GEMINI_API_KEY` | `<optional-gemini-key>` | Optional fallback key used only when `LLM_PROVIDER=groq` |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | Optional Gemini fallback model when `LLM_PROVIDER=groq` |
 
 ### Run & Verify with Docker Compose
 
-Prerequisites: Docker with the Compose plugin, Python 3.12+, and free ports `8000` and `8081`. Enter keys at the hidden Bash prompts so credentials never touch shell history or files:
+Prerequisites: Docker with the Compose plugin, Python 3.12+, and free ports `8000` and `8081`. Enter the API key at the hidden Bash prompt so credentials never touch shell history or files:
 
 ```bash
-read -rsp 'Groq key: ' LLM_API_KEY && echo
-read -rsp 'Optional Gemini key (Enter to skip for Groq-only): ' GEMINI_API_KEY && echo
-export LLM_API_KEY GEMINI_API_KEY LLM_PROVIDER=groq LLM_MODEL=openai/gpt-oss-120b GEMINI_MODEL=gemini-3.1-flash-lite
+read -rsp 'Gemini API key: ' LLM_API_KEY && echo
+export LLM_API_KEY LLM_PROVIDER=gemini LLM_MODEL=gemini-3.1-flash-lite
 
 docker compose up -d --build
 curl -fsS --retry 20 --retry-all-errors --retry-delay 1 http://localhost:8000/health
@@ -172,7 +173,7 @@ print("Schema valid", ticket["thread_id"], ticket["usage"])
 PYTHON
 ```
 
-Open `http://localhost:8000/` or `http://localhost:8000/app/` for the UI served from the agent container. To run the full 60-thread evaluation (keeping `mock-tools` running until `score.py` inspects `/admin/tickets`):
+Open `http://localhost:8000/` or `http://localhost:8000/app/` for the UI and **Live Thread Workbench** served from the agent container. To run the full 60-thread evaluation (keeping `mock-tools` running until `score.py` inspects `/admin/tickets`):
 
 ```bash
 out="eval/outputs/run-$(date +%Y%m%d-%H%M%S)"
@@ -181,10 +182,12 @@ python eval/run_dev.py --agent http://localhost:8000/process --tools http://loca
   --threads dev/labelled/threads --out "$out" --interval-s 8
 python eval/score.py --outputs "$out" --labels dev/labelled/labels \
   --tools http://localhost:8081 --json > "$out/score.json"
-docker compose logs --since "$run_started" agent | grep -E 'groq_transient_error|groq_failover_to_gemini|gemini_transient_error' || true
+docker compose logs --since "$run_started" agent | grep -E 'llm_extraction_ok|gemini_transient_error|gemini_transport_error|groq_transient_error|groq_failover_to_gemini|fallback_needs_human' || true
 docker compose down
-unset LLM_API_KEY GEMINI_API_KEY
+unset LLM_API_KEY
 ```
+
+*(To test Groq primary with optional Gemini fallback instead, export `LLM_PROVIDER=groq LLM_MODEL=openai/gpt-oss-120b LLM_API_KEY=<groq-key>` and optionally `GEMINI_API_KEY=<gemini-key> GEMINI_MODEL=gemini-3.1-flash-lite` before `docker compose up -d --build`.)*
 
 ---
 

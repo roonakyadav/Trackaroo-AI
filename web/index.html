@@ -51,8 +51,9 @@
             </div>
             <p class="hero-note">
               Interactive preview and <span class="mono">/app</span> cockpit run on a synthetic
-              browser demo dataset—no Groq quota spent by visitors. Backend agent logic exposes
-              <span class="mono">POST /process</span> against the official schemas.
+              browser demo dataset—no API quota spent by visitors. Running locally via Docker
+              Compose unlocks the live workbench against same-origin
+              <span class="mono">POST /process</span>.
             </p>
           </div>
 
@@ -143,8 +144,8 @@
           <h2 class="section-heading">Measured on 60 labelled dealership threads</h2>
           <p class="hero-lead">
             Numbers below come directly from <span class="mono">eval/score.py</span> and
-            <span class="mono">results.json</span> using <span class="mono">openai/gpt-oss-120b</span>
-            with opt-in <span class="mono">gemini-3.1-flash-lite</span> fallback against the
+            <span class="mono">results.json</span> using <span class="mono">gemini-3.1-flash-lite</span>
+            (with Groq <span class="mono">openai/gpt-oss-120b</span> also supported) against the
             failure-injecting mock tool server. Zero duplicate tickets and zero schema errors.
           </p>
           <div class="benchmark-grid" id="benchmark-grid"></div>

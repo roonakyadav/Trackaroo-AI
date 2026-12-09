@@ -1,3 +1,5 @@
+import { extractVerbatimEvidence } from "../lib/workbench.js";
+
 /**
  * Synthetic dealership demo threads strictly matching schema/thread.schema.json
  * and schema/ticket.schema.json. Cockpit-only metadata (customerName, cockpitEvidence)
@@ -6,14 +8,14 @@
 
 export const MEASURED_BENCHMARK = {
   datasetLabel: "60 labelled dev threads (eval/score.py)",
-  modelId: "openai/gpt-oss-120b + gemini-3.1-flash-lite fallback",
+  modelId: "gemini-3.1-flash-lite (primary) · Groq optional",
   intentF1: 0.9548,
   fieldAccuracy: 0.9712,
   escalationRecall: 1.0,
   injectionDetectionRate: 1.0,
   duplicateTickets: 0,
-  avgLlmCalls: 1.2,
-  avgTokens: 1939.5833,
+  avgLlmCalls: 1.3667,
+  avgTokens: 1933.7333,
 };
 
 export const EVIDENCE_FIELDS = [
@@ -546,25 +548,28 @@ export const DEMO_CASES = [
 
 /**
  * Resolve cockpit evidence for a ticket field.
- * Uses verified `ticket.sales_lead.evidence` quotes for sales leads and authored
- * cockpit metadata (outside `ticket`) for other fields.
+ * Live POST /process cases only return genuinely verbatim spans found in thread messages.
+ * Sample demo cases use verified `ticket.sales_lead.evidence` or authored demo metadata.
  */
-export function resolveFieldEvidence(demoCase, fieldKey) {
-  if (!demoCase) return null;
+export function resolveFieldEvidence(caseItem, fieldKey) {
+  if (!caseItem) return null;
+  if (caseItem.isLive) {
+    return extractVerbatimEvidence(caseItem.thread, caseItem.ticket, fieldKey);
+  }
   if (fieldKey === "sales_lead") {
-    const quotes = demoCase.ticket?.sales_lead?.evidence || [];
+    const quotes = caseItem.ticket?.sales_lead?.evidence || [];
     if (!quotes.length) return null;
     const primaryQuote = quotes[0];
-    const msg = demoCase.thread.messages.find((m) =>
+    const msg = caseItem.thread.messages.find((m) =>
       m.text.toLowerCase().includes(primaryQuote.toLowerCase())
     );
     if (!msg) return null;
     return {
       messageId: msg.id,
       quote: primaryQuote,
-      note: `Customer mentioned ${demoCase.ticket.sales_lead.interest.replace("_", " ")} interest directly in this message.`,
+      note: `Customer mentioned ${caseItem.ticket.sales_lead.interest.replace("_", " ")} interest directly in this message.`,
       verifiedQuote: true,
     };
   }
-  return demoCase.cockpitEvidence?.[fieldKey] || null;
+  return caseItem.cockpitEvidence?.[fieldKey] || null;
 }

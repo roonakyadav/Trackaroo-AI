@@ -90,6 +90,8 @@ def test_web_dist_built_and_served_by_fastapi():
         assert r_app.status_code == 200
         assert "Bayline Advisor Desk" in r_app.text
         assert "What To Do Next" in r_app.text
+        assert "Live Thread Workbench" in r_app.text
+        assert 'id="workbench-dialog"' in r_app.text
         assert 'href="../assets/bayline-icon.png"' in r_app.text
         assert '"/assets/' not in r_app.text
 
@@ -100,3 +102,165 @@ def test_web_dist_built_and_served_by_fastapi():
         r_health = client.get("/health")
         assert r_health.status_code == 200
         assert r_health.json()["status"] == "ok"
+
+
+def test_workbench_validation_evidence_and_live_client_helpers():
+    script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  buildLiveCase,
+  extractVerbatimEvidence,
+  probeLocalApi,
+  submitLiveThread,
+  validateThreadPayload,
+} from './web/src/lib/workbench.js';
+
+// 1. Validate all 60 official dev threads cleanly.
+for (const f of fs.readdirSync('./dev/labelled/threads').sort()) {
+  const raw = fs.readFileSync(`./dev/labelled/threads/${f}`, 'utf8');
+  const res = validateThreadPayload(raw);
+  assert.equal(res.ok, true, `${f}: ${res.error}`);
+}
+
+// 2. Reject invalid JSON, missing fields, bad enums, extra properties.
+assert.equal(validateThreadPayload('{').ok, false);
+assert.equal(validateThreadPayload('[]').ok, false);
+const validObj = JSON.parse(fs.readFileSync('./dev/labelled/threads/D001.json', 'utf8'));
+assert.equal(validateThreadPayload({ ...validObj, extra: 1 }).ok, false);
+assert.equal(validateThreadPayload({ ...validObj, messages: [] }).ok, false);
+assert.equal(
+  validateThreadPayload({
+    ...validObj,
+    messages: [{ ...validObj.messages[0], channel: 'telegram' }],
+  }).ok,
+  false
+);
+
+// 3. Verbatim evidence extraction only matches genuine spans.
+const sampleThread = {
+  thread_id: 'WB-T1',
+  dealership: 'Sharma Motors Service, Bengaluru',
+  now: '2027-01-16T14:20:00+05:30',
+  messages: [
+    {
+      id: 'm1',
+      channel: 'whatsapp',
+      sender: 'customer',
+      phone: '+919886712340',
+      ts: '2027-01-16T14:02:00+05:30',
+      type: 'text',
+      text: 'Hi, Venue KA-53-XR-3682 ka AC cooling kam ho gaya hai. Monday morning?',
+    },
+    {
+      id: 'm2',
+      channel: 'whatsapp',
+      sender: 'customer',
+      phone: '+919886712340',
+      ts: '2027-01-16T14:16:00+05:30',
+      type: 'text',
+      text: 'Waise purani Venue ka exchange value kitna mil jata hai?',
+    },
+  ],
+};
+const sampleTicket = {
+  thread_id: 'WB-T1',
+  customer_id: 'C9103',
+  intent: 'service_booking',
+  vehicle: { model: 'Hyundai Venue', reg_number: 'KA53XR3682' },
+  issue_category: 'ac',
+  urgency: 'medium',
+  mood: 'neutral',
+  requested_slot: { date: '2027-01-18', window: 'morning' },
+  booking: { status: 'booked', slot_id: 'S0118M', ticket_id: 'T00001' },
+  escalation: { escalate: false, reason: 'none' },
+  sales_lead: {
+    is_lead: true,
+    interest: 'exchange',
+    evidence: ['purani Venue ka exchange value kitna mil jata hai?'],
+  },
+  injection_detected: false,
+  needs_human: false,
+  usage: { llm_calls: 1, prompt_tokens: 1500, completion_tokens: 210 },
+};
+
+const leadEv = extractVerbatimEvidence(sampleThread, sampleTicket, 'sales_lead');
+assert.equal(leadEv.messageId, 'm2');
+assert.equal(leadEv.quote, 'purani Venue ka exchange value kitna mil jata hai?');
+const vehEv = extractVerbatimEvidence(sampleThread, sampleTicket, 'vehicle');
+assert.equal(vehEv.messageId, 'm1');
+assert.equal(vehEv.quote, 'KA-53-XR-3682');
+assert.equal(extractVerbatimEvidence(sampleThread, sampleTicket, 'booking'), null);
+assert.equal(extractVerbatimEvidence(sampleThread, sampleTicket, 'intent'), null);
+
+// 4. Probe local API vs GitHub Pages HTML 404.
+const okProbe = await probeLocalApi(async () => ({
+  ok: true,
+  headers: new Headers({ 'content-type': 'application/json' }),
+  json: async () => ({ status: 'ok', provider: 'gemini', model: 'gemini-3.1-flash-lite' }),
+}));
+assert.deepEqual(okProbe, {
+  available: true,
+  provider: 'gemini',
+  model: 'gemini-3.1-flash-lite',
+  fallbackProvider: '',
+  fallbackModel: '',
+});
+
+const staticProbe = await probeLocalApi(async () => ({
+  ok: false,
+  headers: new Headers({ 'content-type': 'text/html' }),
+  json: async () => ({}),
+}));
+assert.deepEqual(staticProbe, { available: false });
+
+// 5. Same-origin POST /process success & error paths.
+let calledUrl = null;
+const postOk = await submitLiveThread(sampleThread, async (url, init) => {
+  calledUrl = url;
+  assert.equal(init.method, 'POST');
+  return {
+    ok: true,
+    status: 200,
+    json: async () => sampleTicket,
+  };
+});
+assert.equal(calledUrl, '../process');
+assert.equal(postOk.ok, true);
+assert.equal(postOk.httpStatus, 200);
+assert.ok(postOk.elapsedMs >= 1);
+assert.equal(postOk.ticket.booking.ticket_id, 'T00001');
+
+const liveCase = buildLiveCase(sampleThread, sampleTicket, {
+  elapsedMs: postOk.elapsedMs,
+  httpStatus: 200,
+  providerLabel: 'gemini (gemini-3.1-flash-lite)',
+});
+assert.equal(liveCase.isLive, true);
+assert.equal(liveCase.id, 'WB-T1');
+
+const postErr = await submitLiveThread(sampleThread, async () => ({
+  ok: false,
+  status: 503,
+  statusText: 'Service Unavailable',
+  json: async () => ({ detail: 'LLM_API_KEY is not configured' }),
+}));
+assert.equal(postErr.ok, false);
+assert.equal(postErr.httpStatus, 503);
+assert.match(postErr.error, /LLM_API_KEY/);
+"""
+    subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=str(ROOT),
+        check=True,
+    )
+
+
+def test_cockpit_dom_ids_match_html():
+    html = (ROOT / "web" / "app" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "src" / "cockpit.js").read_text(encoding="utf-8")
+    import re
+    referenced = re.findall(r'getElementById\("([^"]+)"\)', js)
+    assert referenced
+    for dom_id in referenced:
+        assert f'id="{dom_id}"' in html, f"Missing id={dom_id!r} in web/app/index.html"

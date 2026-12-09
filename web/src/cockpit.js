@@ -1,5 +1,6 @@
 import { DEMO_CASES, EVIDENCE_FIELDS, resolveFieldEvidence } from "./data/demoCases.js";
 import { formatIsoShort, renderHighlightedText } from "./lib/highlight.js";
+import { buildLiveCase, probeLocalApi, submitLiveThread, validateThreadPayload } from "./lib/workbench.js";
 
 const STORAGE_KEY = "trackaroo_demo_review_state_v1";
 
@@ -94,9 +95,19 @@ const state = {
   activeField: null,
   mobilePanel: "queue",
   demoOverrides: loadOverrides(),
+  liveCases: [],
+  apiInfo: { checked: false, available: false, provider: "", model: "" },
+  workbenchInFlight: false,
+  workbenchTickerId: null,
+  workbenchInitialized: false,
 };
 
+function getAllCases() {
+  return [...state.liveCases, ...DEMO_CASES];
+}
+
 const els = {
+  apiStatusPill: document.getElementById("api-status-pill"),
   queueCount: document.getElementById("queue-count"),
   queueSearch: document.getElementById("queue-search"),
   filterRow: document.getElementById("filter-row"),
@@ -107,7 +118,18 @@ const els = {
   messageList: document.getElementById("message-list"),
   threadEmpty: document.getElementById("thread-empty"),
   actionsScroll: document.getElementById("actions-scroll"),
+  openWorkbenchBtn: document.getElementById("open-workbench-btn"),
   resetDemoBtn: document.getElementById("reset-demo-btn"),
+  workbenchDialog: document.getElementById("workbench-dialog"),
+  closeWorkbenchBtn: document.getElementById("close-workbench-btn"),
+  workbenchApiStatus: document.getElementById("workbench-api-status"),
+  workbenchForm: document.getElementById("workbench-form"),
+  workbenchJson: document.getElementById("workbench-json"),
+  workbenchState: document.getElementById("workbench-state"),
+  validateThreadBtn: document.getElementById("validate-thread-btn"),
+  submitThreadBtn: document.getElementById("submit-thread-btn"),
+  workbenchFileInput: document.getElementById("workbench-file-input"),
+  templateBtns: Array.from(document.querySelectorAll("[data-template]")),
   srStatus: document.getElementById("sr-status"),
   mobileTabs: Array.from(document.querySelectorAll(".mobile-tab")),
   panels: {
@@ -256,7 +278,7 @@ function matchesFilter(demoCase, filterId) {
 
 function getFilteredCases() {
   const q = state.search.trim().toLowerCase();
-  return DEMO_CASES.filter((c) => {
+  return getAllCases().filter((c) => {
     if (!matchesFilter(c, state.filter)) return false;
     if (!q) return true;
     const haystack = [
@@ -302,7 +324,7 @@ function selectCase(caseId, fieldKey = null, switchMobileTo = null) {
   if (switchMobileTo) setMobilePanel(switchMobileTo);
   renderAll();
   if (fieldKey) {
-    const c = DEMO_CASES.find((item) => item.id === caseId);
+    const c = getAllCases().find((item) => item.id === caseId);
     const ev = resolveFieldEvidence(c, fieldKey);
     const label = PLAIN_FIELD_LABELS[fieldKey] || fieldKey;
     if (ev) {
@@ -315,7 +337,7 @@ function selectCase(caseId, fieldKey = null, switchMobileTo = null) {
 }
 
 function inspectField(fieldKey) {
-  const c = DEMO_CASES.find((item) => item.id === state.selectedId);
+  const c = getAllCases().find((item) => item.id === state.selectedId);
   if (!c) return;
   state.activeField = state.activeField === fieldKey ? null : fieldKey;
   const ev = state.activeField ? resolveFieldEvidence(c, state.activeField) : null;
@@ -338,7 +360,7 @@ function inspectField(fieldKey) {
 }
 
 function toggleHumanReview() {
-  const c = DEMO_CASES.find((item) => item.id === state.selectedId);
+  const c = getAllCases().find((item) => item.id === state.selectedId);
   if (!c) return;
   const nextVal = !getEffectiveNeedsHuman(c);
   state.demoOverrides[c.id] = {
@@ -358,8 +380,9 @@ function toggleHumanReview() {
 
 function renderFilters() {
   els.filterRow.textContent = "";
+  const allCases = getAllCases();
   FILTERS.forEach((f) => {
-    const count = DEMO_CASES.filter((c) => matchesFilter(c, f.id)).length;
+    const count = allCases.filter((c) => matchesFilter(c, f.id)).length;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "filter-pill";
@@ -398,8 +421,8 @@ function renderQueue() {
     nameEl.className = "queue-title";
     nameEl.textContent = c.customerName;
     const langTag = document.createElement("span");
-    langTag.className = "queue-lang";
-    langTag.textContent = c.languageTag;
+    langTag.className = `queue-lang ${c.isLive ? "queue-lang--live" : ""}`;
+    langTag.textContent = c.isLive ? `LIVE · ${c.elapsedMs} ms` : c.languageTag;
     top.append(nameEl, langTag);
 
     const carLine = document.createElement("div");
@@ -486,7 +509,9 @@ function renderThread() {
   const carInfo = `${active.ticket.vehicle.model || "Car pending"}${
     active.ticket.vehicle.reg_number ? ` · ${active.ticket.vehicle.reg_number}` : ""
   }`;
-  sub.textContent = `${carInfo} · ${formatIsoShort(active.thread.now)} · Sample case`;
+  sub.textContent = active.isLive
+    ? `${carInfo} · ${formatIsoShort(active.thread.now)} · Live POST /process (HTTP ${active.httpStatus} · ${active.elapsedMs} ms)`
+    : `${carInfo} · ${formatIsoShort(active.thread.now)} · Sample case`;
   titleWrap.append(h2, sub);
 
   const phoneChip = document.createElement("span");
@@ -503,6 +528,8 @@ function renderThread() {
     const msg = document.createElement("span");
     msg.textContent = activeEv
       ? `Showing why “${label}” was picked (${activeEv.messageId}): ${activeEv.note}`
+      : active.isLive
+      ? `No verbatim span in chat for “${label}” — derived from ${active.ticket.customer_id ? "customer profile or " : ""}ticket classification.`
       : `No exact quote in the chat for “${label}” — matched from customer profile.`;
 
     const clearBtn = document.createElement("button");
@@ -628,6 +655,34 @@ function renderActions() {
   nextCard.append(eyebrow, heading, body, jumpBtn);
   els.actionsScroll.appendChild(nextCard);
 
+  if (active.isLive) {
+    const tel = document.createElement("section");
+    tel.className = "live-telemetry-card";
+    tel.setAttribute("aria-label", "Live POST /process execution telemetry");
+    const telHead = document.createElement("div");
+    telHead.className = "live-telemetry-head";
+    const telTitle = document.createElement("strong");
+    telTitle.textContent = `Live Request · HTTP ${active.httpStatus} OK`;
+    const telTime = document.createElement("span");
+    telTime.className = "mono";
+    telTime.textContent = `${active.elapsedMs.toLocaleString("en-IN")} ms (${(active.elapsedMs / 1000).toFixed(2)} s)`;
+    telHead.append(telTitle, telTime);
+
+    const totalTok = t.usage.prompt_tokens + t.usage.completion_tokens;
+    const telMeta = document.createElement("p");
+    telMeta.className = "live-telemetry-meta";
+    telMeta.textContent = `LLM calls: ${t.usage.llm_calls} · Tokens: ${totalTok.toLocaleString("en-IN")} (${t.usage.prompt_tokens} in + ${t.usage.completion_tokens} out) · Ticket: ${t.booking.ticket_id || "none"} · Slot: ${t.booking.slot_id || "none"}`;
+
+    tel.append(telHead, telMeta);
+    if (active.providerLabel) {
+      const provLine = document.createElement("p");
+      provLine.className = "live-telemetry-provider mono";
+      provLine.textContent = `Backend: ${active.providerLabel}`;
+      tel.appendChild(provLine);
+    }
+    els.actionsScroll.appendChild(tel);
+  }
+
   const reviewBox = document.createElement("div");
   reviewBox.className = "review-box";
 
@@ -654,7 +709,9 @@ function renderActions() {
 
   const statusTag = document.createElement("div");
   statusTag.className = "demo-state-tag";
-  statusTag.textContent = hasLocalReviewChange(active)
+  statusTag.textContent = active.isLive
+    ? "Live API ticket — local notes stay in this browser."
+    : hasLocalReviewChange(active)
     ? "Saved in this browser (sample demo)."
     : "Sample demo — changes stay in this browser.";
 
@@ -710,6 +767,13 @@ function renderActions() {
       q.className = "evidence-quote-preview";
       q.textContent = `“${ev.quote}”`;
       card.appendChild(q);
+    } else if (active.isLive && key === "sales_lead" && t.sales_lead.is_lead && t.sales_lead.evidence?.length) {
+      t.sales_lead.evidence.forEach((quoteText) => {
+        const q = document.createElement("p");
+        q.className = "evidence-quote-preview";
+        q.textContent = `“${quoteText}”`;
+        card.appendChild(q);
+      });
     }
 
     fieldCards.appendChild(card);
@@ -719,6 +783,7 @@ function renderActions() {
 
   const details = document.createElement("details");
   details.className = "schema-details";
+  if (active.isLive) details.open = true;
   const summary = document.createElement("summary");
   summary.textContent = "Technical details (booking ID, AI usage & ticket JSON)";
   const techMeta = document.createElement("p");
@@ -742,7 +807,7 @@ function applyUrlParams() {
   const params = new URLSearchParams(window.location.search);
   const requestedCase = params.get("case");
   const requestedField = params.get("field");
-  if (requestedCase && DEMO_CASES.some((c) => c.id === requestedCase)) {
+  if (requestedCase && getAllCases().some((c) => c.id === requestedCase)) {
     state.selectedId = requestedCase;
   }
   if (requestedField && EVIDENCE_FIELDS.some((f) => f.key === requestedField)) {
@@ -752,6 +817,191 @@ function applyUrlParams() {
     }
   }
 }
+
+function updateApiBadges() {
+  if (!state.apiInfo.checked) return;
+  if (state.apiInfo.available) {
+    const modelSummary = state.apiInfo.model
+      ? `${state.apiInfo.provider} / ${state.apiInfo.model}`
+      : state.apiInfo.provider || "ready";
+    if (els.apiStatusPill) {
+      els.apiStatusPill.textContent = `LOCAL API READY · ${modelSummary}`;
+      els.apiStatusPill.classList.add("demo-banner-pill--live");
+      els.apiStatusPill.title = "Same-origin POST /process endpoint is active";
+    }
+    if (els.workbenchApiStatus) {
+      els.workbenchApiStatus.dataset.mode = "live";
+      els.workbenchApiStatus.textContent = `Connected to same-origin POST /process (${modelSummary}).`;
+    }
+  } else {
+    if (els.apiStatusPill) {
+      els.apiStatusPill.textContent = "SAMPLE DEMO · SAVED IN BROWSER";
+      els.apiStatusPill.classList.remove("demo-banner-pill--live");
+    }
+    if (els.workbenchApiStatus) {
+      els.workbenchApiStatus.dataset.mode = "static";
+      els.workbenchApiStatus.textContent =
+        "Static GitHub Pages demo — same-origin POST /process requires running the local Docker / Podman container (http://localhost:8000/app/). Schema check works offline.";
+    }
+  }
+}
+
+function setWorkbenchState(kind, message) {
+  if (!els.workbenchState) return;
+  els.workbenchState.dataset.state = kind;
+  els.workbenchState.textContent = message;
+  if (els.workbenchJson) {
+    if (kind === "error") {
+      els.workbenchJson.setAttribute("aria-invalid", "true");
+    } else {
+      els.workbenchJson.removeAttribute("aria-invalid");
+    }
+  }
+}
+
+function loadTemplateIntoWorkbench(caseId) {
+  const src = DEMO_CASES.find((c) => c.id === caseId) || DEMO_CASES[0];
+  const clone = structuredClone(src.thread);
+  clone.thread_id = `WB-${src.id.replace("DEMO-", "")}`;
+  els.workbenchJson.value = JSON.stringify(clone, null, 2);
+  setWorkbenchState("idle", `Loaded ${src.id} template as ${clone.thread_id}. Edit freely or submit to POST /process.`);
+}
+
+function openWorkbench() {
+  if (!els.workbenchDialog) return;
+  if (!state.workbenchInitialized) {
+    loadTemplateIntoWorkbench("DEMO-101");
+    state.workbenchInitialized = true;
+  }
+  updateApiBadges();
+  els.workbenchDialog.showModal();
+}
+
+function stopWorkbenchTicker() {
+  if (state.workbenchTickerId !== null) {
+    window.clearInterval(state.workbenchTickerId);
+    state.workbenchTickerId = null;
+  }
+}
+
+els.openWorkbenchBtn?.addEventListener("click", openWorkbench);
+
+els.closeWorkbenchBtn?.addEventListener("click", () => {
+  els.workbenchDialog?.close();
+});
+
+els.templateBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    loadTemplateIntoWorkbench(btn.dataset.template);
+    els.workbenchJson?.focus();
+  });
+});
+
+els.workbenchFileInput?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  els.workbenchJson.value = text;
+  const check = validateThreadPayload(text);
+  if (check.ok) {
+    setWorkbenchState("idle", `Loaded ${file.name} (${check.thread.thread_id}, ${check.thread.messages.length} message(s)).`);
+  } else {
+    setWorkbenchState("error", `${file.name}: ${check.error}`);
+  }
+  e.target.value = "";
+});
+
+els.workbenchJson?.addEventListener("input", () => {
+  if (els.workbenchState?.dataset.state === "error") {
+    els.workbenchJson.removeAttribute("aria-invalid");
+  }
+});
+
+els.validateThreadBtn?.addEventListener("click", () => {
+  const check = validateThreadPayload(els.workbenchJson.value);
+  if (check.ok) {
+    setWorkbenchState(
+      "valid",
+      `Valid thread.schema.json payload: ${check.thread.thread_id} (${check.thread.messages.length} message(s)).`
+    );
+  } else {
+    setWorkbenchState("error", check.error);
+    els.workbenchJson.focus();
+  }
+});
+
+els.workbenchForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (state.workbenchInFlight) return;
+
+  const check = validateThreadPayload(els.workbenchJson.value);
+  if (!check.ok) {
+    setWorkbenchState("error", check.error);
+    els.workbenchJson.focus();
+    return;
+  }
+
+  if (!state.apiInfo.available) {
+    const probed = await probeLocalApi();
+    state.apiInfo = { checked: true, ...probed };
+    updateApiBadges();
+    if (!probed.available) {
+      setWorkbenchState(
+        "error",
+        "No local POST /process backend detected at this static URL. Start the container with docker compose up and open http://localhost:8000/app/."
+      );
+      return;
+    }
+  }
+
+  state.workbenchInFlight = true;
+  els.submitThreadBtn.disabled = true;
+  els.submitThreadBtn.textContent = "Processing...";
+  const tStart = performance.now();
+  setWorkbenchState("loading", `Sending POST /process for ${check.thread.thread_id}... Elapsed: 0.0s`);
+  stopWorkbenchTicker();
+  state.workbenchTickerId = window.setInterval(() => {
+    const sec = ((performance.now() - tStart) / 1000).toFixed(1);
+    setWorkbenchState("loading", `Sending POST /process for ${check.thread.thread_id}... Elapsed: ${sec}s`);
+  }, 100);
+
+  const result = await submitLiveThread(check.thread);
+  stopWorkbenchTicker();
+  state.workbenchInFlight = false;
+  els.submitThreadBtn.disabled = false;
+  els.submitThreadBtn.textContent = "Process Thread (POST /process)";
+
+  if (!result.ok) {
+    setWorkbenchState(
+      "error",
+      `Request failed (HTTP ${result.httpStatus || "network"}) in ${result.elapsedMs} ms: ${result.error}`
+    );
+    return;
+  }
+
+  const providerLabel = state.apiInfo.model
+    ? `${state.apiInfo.provider} (${state.apiInfo.model})`
+    : state.apiInfo.provider || "";
+  const liveCase = buildLiveCase(check.thread, result.ticket, {
+    elapsedMs: result.elapsedMs,
+    httpStatus: result.httpStatus,
+    providerLabel,
+  });
+  state.liveCases = [liveCase, ...state.liveCases.filter((c) => c.id !== liveCase.id)];
+  state.filter = "all";
+  state.search = "";
+  els.queueSearch.value = "";
+
+  const totalTok = result.ticket.usage.prompt_tokens + result.ticket.usage.completion_tokens;
+  setWorkbenchState(
+    "success",
+    `HTTP 200 OK in ${result.elapsedMs} ms · Ticket ${result.ticket.booking.ticket_id || "none"} · ${result.ticket.usage.llm_calls} call(s), ${totalTok} tokens.`
+  );
+  els.workbenchDialog?.close();
+  const nextMobilePanel = window.matchMedia("(max-width: 960px)").matches ? "actions" : null;
+  selectCase(liveCase.id, null, nextMobilePanel);
+  announce(`Processed ${liveCase.id} in ${result.elapsedMs} ms.`);
+});
 
 els.queueSearch.addEventListener("input", () => {
   state.search = els.queueSearch.value;
@@ -786,6 +1036,8 @@ els.mobileTabs.forEach((tab) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (els.workbenchDialog?.open) return;
+
   const tag = document.activeElement?.tagName;
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
@@ -829,8 +1081,12 @@ document.addEventListener("keydown", (e) => {
 
 applyUrlParams();
 renderAll();
+probeLocalApi().then((info) => {
+  state.apiInfo = { checked: true, ...info };
+  updateApiBadges();
+});
 if (state.activeField) {
-  const initialCase = DEMO_CASES.find((c) => c.id === state.selectedId);
+  const initialCase = getAllCases().find((c) => c.id === state.selectedId);
   const ev = resolveFieldEvidence(initialCase, state.activeField);
   if (ev) scrollMessageIntoView(ev.messageId);
 }
