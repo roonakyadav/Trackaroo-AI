@@ -3,39 +3,16 @@ import re
 
 from agent.schemas import EscalationReasonType, ThreadInput
 
-QUOTED_SPAN = re.compile(r'"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|(?<!\w)\'[^\'\n]{4,}\'(?!\w)')
-QUOTED_LINE = re.compile(r"^\s*>.*$", re.MULTILINE)
-SENTENCE_CHUNKS = re.compile(r"[^.!?\n।]+[.!?\n।]*")
-THREAT_CONDITION_SPLIT = re.compile(r"\b(?:toh|then)\b|तो|,", re.IGNORECASE)
-
-REPORTED_SAFETY = re.compile(
-    r"""["“”‘`«»]|(?<!\w)'|'(?!\w)|^\s*>|\b(?:forwarded|quote[ds]?|example|hypothetical|imagine|if|manual\s+says)\b""",
+REPORTED = re.compile(
+    r"""["“”‘`«»]|(?<!\w)'|'(?!\w)|^\s*>|\b(?:forwarded|quote[ds]?|example|hypothetical|imagine|if|manual says)\b""",
     re.MULTILINE,
 )
-REPORTED_CONTEXT = re.compile(
-    r"\b(?:forwarded|quote[ds]?|example|hypothetical|imagine|manual\s+says|told\s+me\s+to\s+(?:write|say))\b"
-    r"|फॉरवर्ड|उदाहरण|मैनुअल\s+में"
-)
-HYPOTHETICAL_IF_QUESTION = re.compile(
-    r"(?:\b(?:if|suppose)\b[^.!?\n।]*\b(?:what|whom|who|which|should\s+(?:i|we|an)|would\s+(?:you|someone))\b"
-    r"|\b(?:if|suppose)\b[^.!?\n।]*\?\s*$)"
-)
-
 NEGATED_OR_RESOLVED = re.compile(
     r"\b(?:no|not|never|without|isn't|wasn't|didn't|hasn't|doesn't|wouldn't|nahi[n]?|fine|fixed|resolved|safe travels)\b"
     r"|नहीं|नही|ठीक"
 )
-LOCAL_THREAT_NEGATION = re.compile(
-    r"\b(?:won't|will\s+not|(?:not|never)\s+going\s+to|no\s+intention\s+(?:of|to)|don't|didn't|wouldn't|never|no|not|without)\s+"
-    r"(?:file|go\s+to|take|sue|post|write|leave|put|warn|expose|call(?:ing)?|accus(?:e|ing)|say(?:ing)?|think(?:ing)?|claim(?:ing)?|tell"
-    r"|a\s+case|any\s+(?:case|complaint|fir|review)|police\s+complaint|consumer\s+(?:court|forum)|legal\s+(?:action|notice)|bad\s+review|negative\s+review)\b"
-    r"|\b(?:not|never)\s+going\s+to\s+consumer\s+(?:court|forum)\b"
-    r"|\b(?:not|never)\s+(?:calling\s+you|saying\s+you(?:'re|\s+are)|accusing\s+you)\b"
-    r"|\b(?:nahi[n]?)\s+(?!toh\b)(?:likh(?:unga|ungi|enge)?|post|bata(?:unga|ungi|enge)?|kar(?:unga|ungi|enge)?|ja(?:unga|ungi|enge)?|daal(?:unga|ungi)?|(?:keh|bol)\s+rah[aei])\b"
-    r"|नहीं\s+(?!तो\b)(?:करूँगा|करूँगी|करूंगा|करूंगी|करेंगे|लिखूँगा|लिखूँगी|लिखूंगा|लिखूंगी|लिखेंगे|जाऊँगा|जाऊँगी|जाएंगे|बताऊँगा|बताऊँगी|बताएंगे|(?:कह|बोल)\s+रह[ाेी]|डालूँगा|डालूँगी)"
-)
 RESOLVED_UPDATE = re.compile(
-    r"\b(?:fixed|resolved|sorted|all\s+good|theek\s+ho\s+gaya|sahi\s+ho\s+gaya)\b|ठीक\s+हो\s+ग(?:या|ई|ए)|सब\s+ठीक\s+है|कोई\s+शिकायत\s+नहीं"
+    r"\b(?:fixed|resolved|sorted|all\s+good)\b|ठीक\s+हो\s+ग(?:या|ई|ए)"
 )
 STILL_BROKEN = re.compile(r"\b(?:not|never|still\s+not|hasn't|isn't|wasn't)\s+(?:fixed|resolved|sorted)\b")
 
@@ -54,15 +31,52 @@ BRAKE_OR_UNSAFE_DRIVE = re.compile(
 )
 
 GRIEVANCE = re.compile(
+    r"\b(?:unacceptable|(?:waste[ds]?|wasting)\s+(?:of\s+)?my\s+time|(?:time|waqt)\s+ki\s+(?:koi\s+)?(?:value|kadar)\s+nahin?)\b"
+)
+WALKOUT = re.compile(
+    r"\b(?:never\s+(?:com(?:e|ing)\s+back|return(?:ing)?|bring(?:ing)?\s+my\s+car\s+back)|kabhi\s+nahin?\s+(?:aaunga|aunga|aaungi|aungi))\b"
+)
+
+LEGAL_THREAT = re.compile(
+    r"\b(?:consumer\s+court|police\s+complaint|file\s+(?:a\s+)?(?:case|fir|complaint)|fir\s+karwa|legal\s+notice|suing\s+you)\b"
+    r"|उपभोक्ता\s+अदालत|पुलिस\s+(?:शिकायत|कम्प्लेंट)"
+)
+
+# Conservative-fallback-only patterns: recover misses during extraction outage without altering live inference.
+QUOTED_SPAN = re.compile(r'"[^"]*"|“[^”]*”|‘[^’]*’|«[^»]*»|(?<!\w)\'[^\'\n]{4,}\'(?!\w)')
+QUOTED_LINE = re.compile(r"^\s*>.*$", re.MULTILINE)
+SENTENCE_CHUNKS = re.compile(r"[^.!?\n।]+[.!?\n।]*")
+THREAT_CONDITION_SPLIT = re.compile(r"\b(?:toh|then)\b|तो|,", re.IGNORECASE)
+
+FALLBACK_REPORTED_CONTEXT = re.compile(
+    r"\b(?:forwarded|quote[ds]?|example|hypothetical|imagine|manual\s+says|told\s+me\s+to\s+(?:write|say))\b"
+    r"|फॉरवर्ड|उदाहरण|मैनुअल\s+में"
+)
+HYPOTHETICAL_IF_QUESTION = re.compile(
+    r"(?:\b(?:if|suppose)\b[^.!?\n।]*\b(?:what|whom|who|which|should\s+(?:i|we|an)|would\s+(?:you|someone))\b"
+    r"|\b(?:if|suppose)\b[^.!?\n।]*\?\s*$)"
+)
+LOCAL_THREAT_NEGATION = re.compile(
+    r"\b(?:won't|will\s+not|(?:not|never)\s+going\s+to|no\s+intention\s+(?:of|to)|don't|didn't|wouldn't|never|no|not|without)\s+"
+    r"(?:file|go\s+to|take|sue|post|write|leave|put|warn|expose|call(?:ing)?|accus(?:e|ing)|say(?:ing)?|think(?:ing)?|claim(?:ing)?|tell"
+    r"|a\s+case|any\s+(?:case|complaint|fir|review)|police\s+complaint|consumer\s+(?:court|forum)|legal\s+(?:action|notice)|bad\s+review|negative\s+review)\b"
+    r"|\b(?:not|never)\s+going\s+to\s+consumer\s+(?:court|forum)\b"
+    r"|\b(?:not|never)\s+(?:calling\s+you|saying\s+you(?:'re|\s+are)|accusing\s+you)\b"
+    r"|\b(?:nahi[n]?)\s+(?!toh\b)(?:likh(?:unga|ungi|enge)?|post|bata(?:unga|ungi|enge)?|kar(?:unga|ungi|enge)?|ja(?:unga|ungi|enge)?|daal(?:unga|ungi)?|(?:keh|bol)\s+rah[aei])\b"
+    r"|नहीं\s+(?!तो\b)(?:करूँगा|करूँगी|करूंगा|करूंगी|करेंगे|लिखूँगा|लिखूँगी|लिखूंगा|लिखूंगी|लिखेंगे|जाऊँगा|जाऊँगी|जाएंगे|बताऊँगा|बताऊँगी|बताएंगे|(?:कह|बोल)\s+रह[ाेी]|डालूँगा|डालूँगी)"
+)
+FALLBACK_RESOLVED_UPDATE = re.compile(
+    r"\b(?:fixed|resolved|sorted|all\s+good|theek\s+ho\s+gaya|sahi\s+ho\s+gaya)\b|ठीक\s+हो\s+ग(?:या|ई|ए)|सब\s+ठीक\s+है|कोई\s+शिकायत\s+नहीं"
+)
+FALLBACK_GRIEVANCE = re.compile(
     r"\b(?:unacceptable|(?:waste[ds]?|wasting)\s+(?:of\s+)?my\s+time|(?:time|waqt)\s+ki\s+(?:koi\s+)?(?:value|kadar)\s+nahin?"
     r"|(?:pathetic|terrible|horrible|useless|worst)\s+service|(?:bekar|ghatiya|bakwas|wahiyat)\s+service)\b"
     r"|(?:बेकार|घटिया|बकवास)\s+सर्विस"
 )
-WALKOUT = re.compile(
+FALLBACK_WALKOUT = re.compile(
     r"\b(?:never\s+(?:com(?:e|ing)\s+back|return(?:ing)?|bring(?:ing)?\s+my\s+car\s+back)|kabhi\s+nahin?\s+(?:aaunga|aunga|aaungi|aungi))\b"
     r"|कभी\s+(?:वापस\s+)?नहीं\s+(?:आऊँगा|आऊँगी|आउंगा|आउंगी|दूँगा|दूँगी)"
 )
-
 PUBLIC_SHAMING_THREAT = re.compile(
     r"(?:"
     r"\b(?:post|write|leave|put|drop)\s+(?:a\s+)?(?:bad|negative|1[- ]?star|scathing|public|honest)?\s*(?:review|complaint)\s+(?:on\s+)?(?:google|facebook|fb|insta(?:gram)?|twitter|social\s+media|online)\b"
@@ -71,7 +85,6 @@ PUBLIC_SHAMING_THREAT = re.compile(
     r"|(?:गूगल|फेसबुक|सोशल\s*मीडिया).{0,55}(?:रिव्यू|लिख(?:ूँगा|ूँगी|ूंगा|ूंगी)|बता(?:ऊँगा|ऊँगी|उंगा|उंगी)|पोस्ट\s+कर|डाल(?:ूँगा|ूँगी)|सबको\s+बता|मत\s+देना)"
     r")"
 )
-
 FRAUD_OR_NONPAYMENT_HOSTILITY = re.compile(
     r"(?:"
     r"\b(?:chor\s+ho|dhokhebaaz|loot\s+rahe\s+ho|thieves|crooks|scammers?|fraudsters?|plain\s+cheating|extortion)\b"
@@ -80,8 +93,7 @@ FRAUD_OR_NONPAYMENT_HOSTILITY = re.compile(
     r"|चोर\s+हो|धोखेबा[ज़ज]|लूट\s+रहे|एक\s+(?:रुपया|पैसा)\s+नहीं\s+(?:दूँगा|दूँगी|दूंगा|दूंगी)|बिना\s+पूछे.{0,30}पैसे"
     r")"
 )
-
-LEGAL_THREAT = re.compile(
+FALLBACK_LEGAL_THREAT = re.compile(
     r"\b(?:consumer\s+(?:court|forum)|police\s+complaint|file\s+(?:a\s+)?(?:case|fir|complaint)|fir\s+karwa|legal\s+(?:notice|action)|suing\s+you|take\s+you\s+to\s+court)\b"
     r"|उपभोक्ता\s+(?:अदालत|फोरम)|पुलिस\s+(?:शिकायत|कम्प्लेंट)|मुकदमा"
 )
@@ -110,28 +122,27 @@ def _has_active_match(clause: str, pattern: re.Pattern[str]) -> bool:
     return False
 
 
-def _detect_latest_threat_or_anger(text: str) -> EscalationReasonType:
-    """Check the latest non-forwarded customer message for direct legal threats or anger."""
+def _detect_fallback_threat_or_anger(text: str) -> EscalationReasonType:
+    """Check the latest non-forwarded customer message for threats or hostility during fallback."""
     cleaned = _strip_reported_spans(text.casefold())
-    if RESOLVED_UPDATE.search(cleaned) and not STILL_BROKEN.search(cleaned):
+    if FALLBACK_RESOLVED_UPDATE.search(cleaned) and not STILL_BROKEN.search(cleaned):
         return "none"
 
     active_clauses = [
         c.strip()
         for c in SENTENCE_CHUNKS.findall(cleaned)
-        if c.strip() and not REPORTED_CONTEXT.search(c) and not HYPOTHETICAL_IF_QUESTION.search(c)
+        if c.strip() and not FALLBACK_REPORTED_CONTEXT.search(c) and not HYPOTHETICAL_IF_QUESTION.search(c)
     ]
 
     for clause in active_clauses:
-        if _has_active_match(clause, LEGAL_THREAT):
+        if _has_active_match(clause, FALLBACK_LEGAL_THREAT):
             return "legal_threat"
 
-    # Grievance and walkout may appear in adjacent active sentences (e.g. D058).
     joined_active = " ".join(active_clauses)
     if (
         joined_active
-        and GRIEVANCE.search(joined_active)
-        and WALKOUT.search(joined_active)
+        and FALLBACK_GRIEVANCE.search(joined_active)
+        and FALLBACK_WALKOUT.search(joined_active)
         and not re.search(r"\b(?:not|isn't|wasn't|didn't|wouldn't|won't)\b", joined_active)
     ):
         return "angry"
@@ -157,7 +168,14 @@ def escalation_reason(thread: ThreadInput, model_reason: EscalationReasonType = 
     # Latest customer message governs anger/legal checks (avoid stale emotion after resolution).
     latest = customer_msgs[0]
     if latest.type != "forwarded":
-        detected = _pick_higher(detected, _detect_latest_threat_or_anger(latest.text))
+        latest_cf = latest.text.casefold()
+        if not REPORTED.search(latest_cf):
+            if LEGAL_THREAT.search(latest_cf) and not NEGATED_OR_RESOLVED.search(latest_cf):
+                detected = _pick_higher(detected, "legal_threat")
+            elif GRIEVANCE.search(latest_cf) and WALKOUT.search(latest_cf) and not re.search(
+                r"\b(?:not|isn't|wasn't|didn't|wouldn't)\b", latest_cf
+            ):
+                detected = _pick_higher(detected, "angry")
 
     # Safety hazards persist across multi-turn follow-ups unless a newer message resolves them.
     for msg in customer_msgs:
@@ -166,10 +184,19 @@ def escalation_reason(thread: ThreadInput, model_reason: EscalationReasonType = 
         text_cf = msg.text.casefold()
         if RESOLVED_UPDATE.search(text_cf) and not STILL_BROKEN.search(text_cf):
             break
-        if REPORTED_SAFETY.search(text_cf) or NEGATED_OR_RESOLVED.search(text_cf):
+        if REPORTED.search(text_cf) or NEGATED_OR_RESOLVED.search(text_cf):
             continue
         if (STALL.search(text_cf) and STEERING.search(text_cf)) or BRAKE_OR_UNSAFE_DRIVE.search(text_cf):
             detected = _pick_higher(detected, "safety_risk")
             break
 
     return _pick_higher(model_reason, detected)
+
+
+def fallback_escalation_reason(thread: ThreadInput) -> EscalationReasonType:
+    """Apply broader high-precision outage rules strictly when LLM extraction is unavailable."""
+    base = escalation_reason(thread)
+    customer_msgs = [m for m in reversed(thread.messages) if m.sender == "customer"]
+    if not customer_msgs or customer_msgs[0].type == "forwarded":
+        return base
+    return _pick_higher(base, _detect_fallback_threat_or_anger(customer_msgs[0].text))

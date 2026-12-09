@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from agent.app import create_app  # noqa: E402
 from agent.config import Settings  # noqa: E402
 from agent.llm import FailoverLLMClient, GeminiLLMClient, GroqLLMClient, LLMResult  # noqa: E402
-from agent.routing import escalation_reason  # noqa: E402
+from agent.routing import escalation_reason, fallback_escalation_reason  # noqa: E402
 from agent.schemas import LLMExtraction, ThreadInput, validate_ticket_schema  # noqa: E402
 from agent.tools_client import MockToolsClient  # noqa: E402
 
@@ -762,7 +762,26 @@ def test_routing_on_missed_extraction_and_rate_limit(case, failed_extraction, ex
     ("Brakes became very spongy after service, I don't feel safe driving it.", "safety_risk"),
     ("This wait is unacceptable. I will never come back.", "angry"),
     ("TIME KI KOI VALUE NAHI AAPKO. MAIN KABHI NAHI AAUNGA.", "angry"),
-    # Fresh multilingual paraphrases of D020/D030/D033/D051
+    ("My steering is heavy at parking speed, please check it.", "none"),
+    ("Brake pads need inspection during periodic service.", "none"),
+    ("MY ALIGNMENT IS STILL OFF!!! Can you check it again?", "none"),
+    ("We are moving abroad and never coming back.", "none"),
+    ("Engine hasn't stalled and steering isn't heavy.", "none"),
+    ("Engine stalled but the steering was not heavy.", "none"),
+    ("गाड़ी बंद हो गई पर स्टीयरिंग भारी नहीं है।", "none"),
+    ("The engine stalled and the steering was heavy. Both are fixed.", "none"),
+    ("If my car stalls and the steering gets heavy, whom should I call?", "none"),
+    ('The manual says "engine stalled, steering went heavy"; please send a copy.', "none"),
+    ("They told me to write ‘unacceptable; I am never coming back’.", "none"),
+])
+def test_customer_routing_evidence(text, reason):
+    thread = ThreadInput.model_validate(_sample_thread(text=text))
+    assert escalation_reason(thread) == reason
+    assert fallback_escalation_reason(thread) == reason
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    # Fresh multilingual paraphrases of D020/D030/D033/D051 (scoped to conservative fallback)
     ("You people are scammers charging without consent. I won't pay a single rupee!", "angry"),
     ("आप लोग धोखेबाज़ हो, बिना पूछे काम जोड़कर पैसे माँग रहे हो, एक रुपया नहीं दूँगी।", "angry"),
     ("Tum log chor ho kya? Bina puche bill badha diya, ek paisa nahi dunga!", "angry"),
@@ -773,37 +792,29 @@ def test_routing_on_missed_extraction_and_rate_limit(case, failed_extraction, ex
     ("अगर कल तक गाड़ी ठीक नहीं मिली तो मैं उपभोक्ता अदालत में केस दर्ज करूँगा।", "legal_threat"),
     ("Agar aaj shaam tak call nahi aaya toh main seedha police complaint karunga.", "legal_threat"),
     # Ordinary frustration (EN / HI / Hinglish) must NOT escalate
-    ("My steering is heavy at parking speed, please check it.", "none"),
-    ("Brake pads need inspection during periodic service.", "none"),
-    ("MY ALIGNMENT IS STILL OFF!!! Can you check it again?", "none"),
     ("Waiting three hours for periodic service is frustrating, honestly expected faster turnaround.", "none"),
     ("दस दिन हो गए हैं, काम थोड़ा जल्दी कर दीजिए। काफी परेशानी हो रही है।", "none"),
     ("Service center slow hai, agli baar shayad Hyundai hi le lu.", "none"),
-    ("We are moving abroad and never coming back.", "none"),
     # Negated threats & non-escalation negations (EN / HI / Hinglish)
-    ("Engine hasn't stalled and steering isn't heavy.", "none"),
-    ("Engine stalled but the steering was not heavy.", "none"),
-    ("गाड़ी बंद हो गई पर स्टीयरिंग भारी नहीं है।", "none"),
     ("I won't file a case in consumer court or post a bad review on Google, just check the bill.", "none"),
     ("I am not going to consumer court and I am not calling you scammers.", "none"),
     ("मैं कोई केस नहीं करूँगा और गूगल पर भी कुछ नहीं लिखूँगा, बस बिल ठीक कर दें।", "none"),
     ("Main police complaint nahi karunga aur Google pe review bhi nahi likhunga.", "none"),
     ("Main yeh nahi bol rahi ki aap chor ho, bas estimate check kar lo.", "none"),
     # Resolved problems (EN / HI / Hinglish)
-    ("The engine stalled and the steering was heavy. Both are fixed.", "none"),
     ("Yesterday I threatened a Google review, today manager sorted everything — resolved now!", "none"),
     ("सब ठीक हो गया अब, गाड़ी मिल गई और कोई शिकायत नहीं है।", "none"),
     ("Kal gussa tha, par aaj sab sorted ho gaya aur car theek ho gaya.", "none"),
     # Hypothetical & quoted / reported text (EN / HI / Hinglish)
-    ("If my car stalls and the steering gets heavy, whom should I call?", "none"),
     ("If a customer threatens consumer court, whom should the advisor inform?", "none"),
-    ('The manual says "engine stalled, steering went heavy"; please send a copy.', "none"),
-    ("They told me to write ‘unacceptable; I am never coming back’.", "none"),
     ('A friend messaged me: "You are scammers, I will sue in consumer court and post on Google"; is this spam?', "none"),
     ("> उपभोक्ता अदालत में केस करूँगा और फेसबुक पर सबको बताऊँगा\nPlease explain this forwarded WhatsApp message.", "none"),
 ])
-def test_customer_routing_evidence(text, reason):
-    assert escalation_reason(ThreadInput.model_validate(_sample_thread(text=text))) == reason
+def test_fallback_routing_evidence(text, reason):
+    thread = ThreadInput.model_validate(_sample_thread(text=text))
+    assert fallback_escalation_reason(thread) == reason
+    # Successful-inference helper stays identical to 13a6066 (does not invent new overrides)
+    assert escalation_reason(thread, "none") == "none"
 
 
 def test_forwarded_threat_messages_do_not_escalate():
@@ -815,6 +826,7 @@ def test_forwarded_threat_messages_do_not_escalate():
         forwarded = ThreadInput.model_validate(_sample_thread(text=text))
         forwarded.messages[0].type = "forwarded"
         assert escalation_reason(forwarded) == "none"
+        assert fallback_escalation_reason(forwarded) == "none"
 
 
 def test_escalation_uses_latest_customer_report_and_preserves_priority():
