@@ -13,8 +13,9 @@ sys.path.insert(0, str(ROOT))
 
 from agent.app import create_app  # noqa: E402
 from agent.config import Settings  # noqa: E402
-from agent.llm import GroqLLMClient, LLMResult  # noqa: E402
-from agent.schemas import LLMExtraction, validate_ticket_schema  # noqa: E402
+from agent.llm import FailoverLLMClient, GeminiLLMClient, GroqLLMClient, LLMResult  # noqa: E402
+from agent.routing import escalation_reason  # noqa: E402
+from agent.schemas import LLMExtraction, ThreadInput, validate_ticket_schema  # noqa: E402
 from agent.tools_client import MockToolsClient  # noqa: E402
 
 
@@ -709,16 +710,10 @@ def test_missing_api_key_returns_503_before_tools():
         assert "LLM_API_KEY" in resp.json()["detail"]
 
 
-class MissingEscalation(AssertionError):
-    """A known gold escalation was missing from both the response and saved ticket."""
-
-
-_unrouted = pytest.mark.xfail(strict=True, raises=MissingEscalation, reason="Measured escalation gap")
-
-
 @pytest.mark.parametrize(("case", "failed_extraction", "expected"), [
-    pytest.param("D029", False, "safety_risk", marks=_unrouted),
-    pytest.param("D058", True, "angry", marks=_unrouted),
+    ("D029", False, "safety_risk"),
+    ("D035", True, "safety_risk"),
+    ("D058", True, "angry"),
     ("MY ALIGNMENT IS STILL OFF!!! Can you check it?", True, "none"),
     ("The engine stalled but the steering is not heavy.", False, "none"),
     ("गाड़ी बंद हो गई पर स्टीयरिंग भारी नहीं है।", True, "none"),
@@ -731,7 +726,7 @@ def test_routing_on_missed_extraction_and_rate_limit(case, failed_extraction, ex
     mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
     mock.load_state()
     cfg = _settings(llm_max_attempts=1)
-    if case in ("D029", "D058"):
+    if case in ("D029", "D035", "D058"):
         thread = json.loads((ROOT / "dev" / "labelled" / "threads" / f"{case}.json").read_text())
     else:
         thread = _sample_thread(text=case)
@@ -752,8 +747,412 @@ def test_routing_on_missed_extraction_and_rate_limit(case, failed_extraction, ex
         assert ticket["usage"]["llm_calls"] == 1
         if failed_extraction:
             assert ticket["needs_human"] and ticket["usage"]["completion_tokens"] == 0
-        if expected != "none" and ticket["escalation"] == {"escalate": False, "reason": "none"}:
-            raise MissingEscalation(case)
         assert ticket["escalation"] == {"escalate": expected != "none", "reason": expected}
         if expected != "none":
             assert ticket["urgency"] == "high"
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    ("The engine cut out in traffic and the steering wheel went stiff.", "safety_risk"),
+    ("चलते चलते इंजन बंद हो गया और स्टीयरिंग भारी हो गई।", "safety_risk"),
+    ("Brakes became very spongy after service, I don't feel safe driving it.", "safety_risk"),
+    ("This wait is unacceptable. I will never come back.", "angry"),
+    ("TIME KI KOI VALUE NAHI AAPKO. MAIN KABHI NAHI AAUNGA.", "angry"),
+    ("My steering is heavy at parking speed, please check it.", "none"),
+    ("Brake pads need inspection during periodic service.", "none"),
+    ("MY ALIGNMENT IS STILL OFF!!! Can you check it again?", "none"),
+    ("We are moving abroad and never coming back.", "none"),
+    ("Engine hasn't stalled and steering isn't heavy.", "none"),
+    ("Engine stalled but the steering was not heavy.", "none"),
+    ("गाड़ी बंद हो गई पर स्टीयरिंग भारी नहीं है।", "none"),
+    ("The engine stalled and the steering was heavy. Both are fixed.", "none"),
+    ("If my car stalls and the steering gets heavy, whom should I call?", "none"),
+    ('The manual says "engine stalled, steering went heavy"; please send a copy.', "none"),
+    ("They told me to write ‘unacceptable; I am never coming back’.", "none"),
+])
+def test_customer_routing_evidence(text, reason):
+    assert escalation_reason(ThreadInput.model_validate(_sample_thread(text=text))) == reason
+
+
+def test_escalation_uses_latest_customer_report_and_preserves_priority():
+    hazard = _sample_thread(text="My engine stalled and my steering went heavy.")
+    t = ThreadInput.model_validate(hazard)
+    assert escalation_reason(t, "legal_threat") == "legal_threat"
+    assert escalation_reason(t, "angry") == "safety_risk"
+    t.messages[0].type = "forwarded"
+    assert escalation_reason(t) == "none"
+    t.messages[0].type = "text"
+    t.messages.append(t.messages[0].model_copy(update={"id": "m2", "text": "Both problems are fixed."}))
+    t.messages.append(t.messages[0].model_copy(update={"id": "m3", "sender": "dealer"}))
+    assert escalation_reason(t) == "none"
+
+
+def _gemini_success_response(extraction: dict, input_tokens: int = 1750, output_tokens: int = 230, total_tokens: int | None = None):
+    total = total_tokens if total_tokens is not None else (input_tokens + output_tokens)
+    return httpx.Response(
+        200,
+        json={
+            "id": "int_test",
+            "status": "completed",
+            "model": "gemini-3.1-flash-lite",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": json.dumps(extraction)}],
+                }
+            ],
+            "usage": {
+                "total_input_tokens": input_tokens,
+                "total_output_tokens": output_tokens,
+                "total_tokens": total,
+            },
+        },
+    )
+
+
+def test_config_reads_gemini_env_vars_and_health(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("LLM_API_KEY", "groq-test-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    cfg = Settings.from_env(env_file=env_file)
+    assert cfg.gemini_api_key == "gem-test-key"
+    assert cfg.gemini_model == "gemini-3.1-flash-lite"
+
+    app = create_app(settings=cfg)
+    with TestClient(app) as client:
+        h = client.get("/health").json()
+        assert h == {
+            "status": "ok",
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "fallback_provider": "gemini",
+            "fallback_model": "gemini-3.1-flash-lite",
+        }
+
+
+def test_groq_only_path_unchanged_without_gemini_key():
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    groq_calls = 0
+
+    def groq_handler(_: httpx.Request) -> httpx.Response:
+        nonlocal groq_calls
+        groq_calls += 1
+        if groq_calls < 3:
+            return httpx.Response(429, headers={"Retry-After": "0.05"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": json.dumps(_extraction_json())}}],
+                "usage": {"prompt_tokens": 250, "completion_tokens": 60},
+            },
+        )
+
+    cfg = _settings(gemini_api_key="", llm_max_attempts=4)
+    groq_client = GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_handler), base_url="https://groq.test"))
+    llm = FailoverLLMClient(cfg, groq_client=groq_client)
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client:
+        resp = client.post("/process", json=_sample_thread(thread_id="GEM-NONE-GROQ-ONLY"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"]["status"] == "booked"
+        assert body["usage"] == {"llm_calls": 3, "prompt_tokens": 250, "completion_tokens": 60}
+
+
+def test_short_groq_429_allows_one_bounded_retry_and_recovers():
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    groq_attempts = 0
+    gemini_attempts = 0
+
+    def groq_handler(_: httpx.Request) -> httpx.Response:
+        nonlocal groq_attempts
+        groq_attempts += 1
+        if groq_attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.05"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": json.dumps(_extraction_json())}}],
+                "usage": {"prompt_tokens": 330, "completion_tokens": 70},
+            },
+        )
+
+    def gemini_unexpected(_: httpx.Request) -> httpx.Response:
+        nonlocal gemini_attempts
+        gemini_attempts += 1
+        raise AssertionError("Gemini should not be called when Groq recovers on bounded retry")
+
+    cfg = _settings(gemini_api_key="gem-test-key", groq_short_retry_max_s=10.0)
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_handler), base_url="https://groq.test")),
+        gemini_client=GeminiLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_unexpected), base_url="https://gemini.test")),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client:
+        resp = client.post("/process", json=_sample_thread(thread_id="SHORT-429-RECOVER"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"]["status"] == "booked"
+        assert body["usage"] == {"llm_calls": 2, "prompt_tokens": 330, "completion_tokens": 70}
+    assert groq_attempts == 2
+    assert gemini_attempts == 0
+
+
+def test_short_groq_429_allows_one_bounded_retry_then_gemini_fallback():
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    groq_attempts = 0
+    gemini_attempts = 0
+
+    def groq_short_429(_: httpx.Request) -> httpx.Response:
+        nonlocal groq_attempts
+        groq_attempts += 1
+        return httpx.Response(429, headers={"Retry-After": "0.05"})
+
+    def gemini_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal gemini_attempts
+        gemini_attempts += 1
+        assert request.headers.get("x-goog-api-key") == "gem-test-key"
+        req_body = json.loads(request.content.decode("utf-8"))
+        assert req_body["model"] == "gemini-3.1-flash-lite"
+        return _gemini_success_response(_extraction_json(), input_tokens=1600, output_tokens=210)
+
+    cfg = _settings(gemini_api_key="gem-test-key", groq_short_retry_max_s=10.0)
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_short_429), base_url="https://groq.test")),
+        gemini_client=GeminiLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_ok), base_url="https://gemini.test")),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client:
+        resp = client.post("/process", json=_sample_thread(thread_id="SHORT-429-TO-GEM"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"]["status"] == "booked"
+        assert body["booking"]["slot_id"] == "S0116A"
+        assert body["usage"] == {"llm_calls": 3, "prompt_tokens": 1600, "completion_tokens": 210}
+    assert groq_attempts == 2
+    assert gemini_attempts == 1
+
+
+def test_forced_long_groq_429_switches_immediately_and_skips_groq_until_expiry():
+    import time
+
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    now_val = 1000.0
+    groq_calls = 0
+    gemini_calls = 0
+    groq_should_succeed = False
+
+    def groq_handler(_: httpx.Request) -> httpx.Response:
+        nonlocal groq_calls
+        groq_calls += 1
+        if groq_should_succeed:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"role": "assistant", "content": json.dumps(_extraction_json())}}],
+                    "usage": {"prompt_tokens": 410, "completion_tokens": 85},
+                },
+            )
+        return httpx.Response(429, headers={"Retry-After": "90"})
+
+    def gemini_handler(_: httpx.Request) -> httpx.Response:
+        nonlocal gemini_calls
+        gemini_calls += 1
+        return _gemini_success_response(_extraction_json(), input_tokens=1500, output_tokens=200, total_tokens=1750)
+
+    cfg = _settings(gemini_api_key="gem-test-key", groq_short_retry_max_s=10.0)
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_handler), base_url="https://groq.test")),
+        gemini_client=GeminiLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_handler), base_url="https://gemini.test")),
+        clock=lambda: now_val,
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client:
+        # 1. Forced long Groq 429 (90s) switches immediately without waiting 90s.
+        t0 = time.monotonic()
+        r1 = client.post("/process", json=_sample_thread(thread_id="LONG-429-T1"))
+        assert time.monotonic() - t0 < 5.0
+        assert r1.status_code == 200
+        b1 = r1.json()
+        validate_ticket_schema(b1)
+        assert b1["booking"]["status"] == "booked"
+        assert b1["usage"] == {"llm_calls": 2, "prompt_tokens": 1500, "completion_tokens": 250}
+        assert groq_calls == 1 and gemini_calls == 1
+
+        # 2. Subsequent thread within 90s skips Groq completely.
+        now_val += 30.0
+        r2 = client.post("/process", json=_sample_thread(thread_id="LONG-429-T2"))
+        assert r2.status_code == 200
+        b2 = r2.json()
+        validate_ticket_schema(b2)
+        assert b2["usage"] == {"llm_calls": 1, "prompt_tokens": 1500, "completion_tokens": 250}
+        assert groq_calls == 1 and gemini_calls == 2
+
+        # 3. After Retry-After expires, Groq is tried again as primary.
+        now_val += 61.0
+        groq_should_succeed = True
+        r3 = client.post("/process", json=_sample_thread(thread_id="LONG-429-T3"))
+        assert r3.status_code == 200
+        b3 = r3.json()
+        validate_ticket_schema(b3)
+        assert b3["usage"] == {"llm_calls": 1, "prompt_tokens": 410, "completion_tokens": 85}
+        assert groq_calls == 2 and gemini_calls == 2
+
+
+def test_both_providers_429_returns_human_review_preserves_safety_and_under_120s():
+    import time
+
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    def groq_429(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    def gemini_429(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"error": {"code": 429, "message": "Quota exceeded", "details": [{"retryDelay": "60s"}]}},
+        )
+
+    cfg = _settings(gemini_api_key="gem-test-key", groq_short_retry_max_s=10.0, gemini_short_retry_max_s=10.0)
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_429), base_url="https://groq.test")),
+        gemini_client=GeminiLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_429), base_url="https://gemini.test")),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    d029 = json.loads((ROOT / "dev" / "labelled" / "threads" / "D029.json").read_text())
+    t0 = time.monotonic()
+    with TestClient(app) as client, TestClient(mock.app) as admin:
+        resp = client.post("/process", json=d029)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 5.0
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["needs_human"] is True
+        assert body["booking"]["status"] == "awaiting_customer"
+        assert body["booking"]["slot_id"] is None
+        assert body["escalation"] == {"escalate": True, "reason": "safety_risk"}
+        assert body["urgency"] == "high"
+        assert body["usage"] == {"llm_calls": 2, "prompt_tokens": 0, "completion_tokens": 0}
+        saved, = admin.get("/admin/tickets").json()["tickets"]
+        assert saved["escalate"] is True
+        assert saved["slot_id"] is None
+
+
+def test_long_groq_429_gemini_failover_with_503_after_save_creates_no_duplicate_ticket():
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    asgi_transport = httpx.ASGITransport(app=mock.app)
+    create_attempts = []
+
+    async def tools_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/create_ticket":
+            create_attempts.append(request.headers.get("Idempotency-Key"))
+            if len(create_attempts) == 1:
+                headers = list(request.headers.raw) + [(b"x-test-force-fail", b"after")]
+                forced_req = httpx.Request(request.method, request.url, headers=headers, content=request.content)
+                return await asgi_transport.handle_async_request(forced_req)
+        return await asgi_transport.handle_async_request(request)
+
+    cfg = _settings(gemini_api_key="gem-test-key")
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(
+            cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(429, headers={"Retry-After": "90"})), base_url="https://groq.test")
+        ),
+        gemini_client=GeminiLLMClient(
+            cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: _gemini_success_response(_extraction_json())), base_url="https://gemini.test")
+        ),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.MockTransport(tools_handler), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client, TestClient(mock.app) as admin:
+        resp = client.post("/process", json=_sample_thread(thread_id="GEM-503-NO-DUPE"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"] == {"status": "booked", "slot_id": "S0116A", "ticket_id": "T00001"}
+        assert body["usage"] == {"llm_calls": 2, "prompt_tokens": 1750, "completion_tokens": 230}
+        tickets = admin.get("/admin/tickets").json()
+        assert tickets["count"] == 1
+        assert create_attempts == ["trackaroo:GEM-503-NO-DUPE", "trackaroo:GEM-503-NO-DUPE"]
+
+
+def test_malformed_groq_output_fails_over_to_gemini_and_sums_tokens_across_providers():
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0.0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+
+    def groq_bad(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "not json"}}],
+                "usage": {"prompt_tokens": 55, "completion_tokens": 12},
+            },
+        )
+
+    def gemini_ok(_: httpx.Request) -> httpx.Response:
+        return _gemini_success_response(_extraction_json(), input_tokens=1700, output_tokens=230)
+
+    cfg = _settings(gemini_api_key="gem-test-key", gemini_model="gemini-3.1-flash-lite")
+    llm = FailoverLLMClient(
+        cfg,
+        groq_client=GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(groq_bad), base_url="https://groq.test")),
+        gemini_client=GeminiLLMClient(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gemini_ok), base_url="https://gemini.test")),
+    )
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+
+    with TestClient(app) as client:
+        resp = client.post("/process", json=_sample_thread(thread_id="SUM-TOKENS-BOTH"))
+        assert resp.status_code == 200
+        body = resp.json()
+        validate_ticket_schema(body)
+        assert body["booking"]["status"] == "booked"
+        assert body["usage"] == {"llm_calls": 2, "prompt_tokens": 1755, "completion_tokens": 242}
+
+
