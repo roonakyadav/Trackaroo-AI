@@ -707,3 +707,53 @@ def test_missing_api_key_returns_503_before_tools():
         resp = client.post("/process", json=_sample_thread())
         assert resp.status_code == 503
         assert "LLM_API_KEY" in resp.json()["detail"]
+
+
+class MissingEscalation(AssertionError):
+    """A known gold escalation was missing from both the response and saved ticket."""
+
+
+_unrouted = pytest.mark.xfail(strict=True, raises=MissingEscalation, reason="Measured escalation gap")
+
+
+@pytest.mark.parametrize(("case", "failed_extraction", "expected"), [
+    pytest.param("D029", False, "safety_risk", marks=_unrouted),
+    pytest.param("D058", True, "angry", marks=_unrouted),
+    ("MY ALIGNMENT IS STILL OFF!!! Can you check it?", True, "none"),
+    ("The engine stalled but the steering is not heavy.", False, "none"),
+    ("गाड़ी बंद हो गई पर स्टीयरिंग भारी नहीं है।", True, "none"),
+    ('The manual says "the engine stalled and steering went heavy".', False, "none"),
+    ("They told me to write ‘unacceptable, I am never coming back’.", True, "none"),
+])
+def test_routing_on_missed_extraction_and_rate_limit(case, failed_extraction, expected):
+    mock = _load_mock_tools_module()
+    mock.cfg.failure_rate = 0
+    mock.cfg.min_delay_ms = mock.cfg.max_delay_ms = 0
+    mock.load_state()
+    cfg = _settings(llm_max_attempts=1)
+    if case in ("D029", "D058"):
+        thread = json.loads((ROOT / "dev" / "labelled" / "threads" / f"{case}.json").read_text())
+    else:
+        thread = _sample_thread(text=case)
+    llm = StubLLM(_extraction_json(intent="complaint", requested_slot=None, slot_clarity="none"))
+    if failed_extraction:
+        rate_limited = httpx.MockTransport(lambda _: httpx.Response(429, headers={"retry-after": "90"}))
+        llm = GroqLLMClient(cfg, http_client=httpx.AsyncClient(transport=rate_limited, base_url="https://groq.test"))
+    tools_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=mock.app), base_url="http://tools.test")
+    app = create_app(settings=cfg, llm_client=llm, tools_client=MockToolsClient(cfg, http_client=tools_http))
+    with TestClient(app) as agent, TestClient(mock.app) as admin:
+        response = agent.post("/process", json=thread)
+        assert response.status_code == 200
+        ticket = response.json()
+        validate_ticket_schema(ticket)
+        saved, = admin.get("/admin/tickets").json()["tickets"]
+        assert saved["escalate"] == ticket["escalation"]["escalate"]
+        assert saved["slot_id"] is None and ticket["booking"]["slot_id"] is None
+        assert ticket["usage"]["llm_calls"] == 1
+        if failed_extraction:
+            assert ticket["needs_human"] and ticket["usage"]["completion_tokens"] == 0
+        if expected != "none" and ticket["escalation"] == {"escalate": False, "reason": "none"}:
+            raise MissingEscalation(case)
+        assert ticket["escalation"] == {"escalate": expected != "none", "reason": expected}
+        if expected != "none":
+            assert ticket["urgency"] == "high"

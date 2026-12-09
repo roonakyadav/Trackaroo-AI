@@ -1,19 +1,14 @@
-# AI Session Logs
+# AI session exports
 
-This directory is reserved for genuine exported AI session transcripts required by `BRIEF.md`.
+The four milestone files are excerpts of the original Antigravity session used to build the submission. The step indices and timestamps identify each record in the source transcript. The service desk starter kit came from [the official repository](https://github.com/PratyushMishra-2nd/Trackaroo_Starter_Kit) at `5b67e57aa45781c2f3fb5f3281ad393e37728fec`.
 
-## Baseline Provenance
+| File | Coverage | Export |
+| --- | --- | --- |
+| `milestone-1-session.jsonl` | Steps 0–104, setup and provenance | 105 source records |
+| `milestone-2-session.jsonl` | Steps 105–188, agent and replay verification | 84 source records |
+| `milestone-3-session.jsonl` | Steps 189–306, model choice and evaluation | 118 source records with credentials redacted in three records |
+| `milestone-4-session.jsonl` | Steps 307–445, cockpit and deployment | Nine user and assistant messages containing prose. Tool traces and private reasoning were omitted, and the local home path was masked. |
 
-- **Official starter upstream**: `https://github.com/PratyushMishra-2nd/Trackaroo_Starter_Kit`
-- **Upstream commit SHA**: `5b67e57aa45781c2f3fb5f3281ad393e37728fec`
+The release review matched each Antigravity record to the original step, timestamp, source and type. Secret scanning covered the exported files and reachable Git history.
 
-## Exporting the Milestone 1 Antigravity Session
-
-Google Antigravity does not provide an in-session CLI/API command to export a finished transcript mid-turn (`agy conversations` only supports `list`, `clean`, and `compact`). After the Milestone 1 session finishes, copy the completed transcript from Antigravity's local logs and verify no secrets are present before committing:
-
-```bash
-cp ~/.gemini/antigravity/brain/b36393b5-74ce-4967-917e-86d4bad767ac/.system_generated/logs/transcript.jsonl \
-  ai-logs/milestone-1-session.jsonl
-```
-
-(Or use `transcript_full.jsonl` in the same directory if the un-truncated tool outputs are needed.)
+`release-review.jsonl` contains the reviewer request and public progress messages through the decision to retain the measured agent. It was exported from the local Codex chat with the home path masked.

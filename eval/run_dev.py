@@ -15,7 +15,7 @@ import requests
 TIMEOUT_S = 120
 
 
-def run_threads(agent, tools, threads_dir, out_dir, reset=True, verbose=True):
+def run_threads(agent, tools, threads_dir, out_dir, reset=True, verbose=True, interval_s=0.0):
     threads_dir, out_dir = Path(threads_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     if reset and tools:
@@ -25,7 +25,10 @@ def run_threads(agent, tools, threads_dir, out_dir, reset=True, verbose=True):
             print(f"WARNING: /admin/reset failed: {e}", file=sys.stderr)
     files = sorted(threads_dir.glob("*.json"))
     results = {}
+    next_start = 0.0
     for i, f in enumerate(files, 1):
+        time.sleep(max(0.0, next_start - time.monotonic()))
+        next_start = time.monotonic() + interval_s
         thread = json.loads(f.read_text(encoding="utf-8"))
         tid = thread.get("thread_id", f.stem)
         rec = {"output": None, "http_status": None, "latency_ms": None, "error": None}
@@ -58,8 +61,11 @@ def main():
     ap.add_argument("--tools", default="http://localhost:8081")
     ap.add_argument("--threads", default="dev/labelled/threads")
     ap.add_argument("--out", default="eval/outputs")
+    ap.add_argument("--interval-s", type=float, default=0, help="Minimum seconds between request starts")
     a = ap.parse_args()
-    res = run_threads(a.agent, a.tools, a.threads, a.out)
+    if a.interval_s < 0:
+        ap.error("--interval-s must be non-negative")
+    res = run_threads(a.agent, a.tools, a.threads, a.out, interval_s=a.interval_s)
     print(f"Done: {len(res)} threads -> {a.out}")
 
 
