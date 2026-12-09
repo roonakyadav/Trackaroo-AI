@@ -1,8 +1,8 @@
 # Milestone 7 · Gemini Primary Takeover, Live Workbench & Final Sprint
 
-**Session ID:** `89294370` (steps `0–475`, `2026-12-09T10:13:18Z–12:36:33Z`, `19` curated records)  
+**Session ID:** `89294370` (steps `0–568`, `2026-12-09T10:13:18Z–13:07:32Z`, `23` curated records)  
 **Machine-readable log:** [`milestone-7-session.jsonl`](./milestone-7-session.jsonl)  
-**Release baseline preserved:** [`4ddef62`](../../commit/4ddef62) -> verified UI/docs polish on top of `4ddef62` (`b4c7ffa` onward)
+**Verified release baseline preserved (`results.json` & `agent/`):** [`4ddef62`](../../commit/4ddef62) (+ verified UI/docs commits on `main`; experimental Step 3 backend prompt kept unpromoted on branch `sprint/step3-sales-lead` `708f956`)
 
 ---
 
@@ -15,19 +15,22 @@
 
 ---
 
-## 2. Final Sprint Verification (`sprint/final-polish` from `4ddef62`)
+## 2. Final Sprint Verification (`sprint/final-polish` & `sprint/step3-sales-lead` from `4ddef62`)
 
 1. **Grader path check:** Clean `git archive 4ddef62` checkout verified all 20 required files, `eval/run_dev.py --interval-s 8`, `docker compose config -q`, native `/var/run/docker.sock` permission block (`exit 1`), and Podman `LLM_*`-only smoke (`D001` -> `T00001`). Identified missing M7 session logs and curated [`milestone-7-session.jsonl`](./milestone-7-session.jsonl).
 2. **Paired latency comparison & 60-thread verification (`Interactions` vs `generateContent`):**
    - On an alternating 10-thread paired sample (`D001, D004, D012, D013, D021, D029, D038, D046, D053, D058`), `generateContent` achieved `10/10` intents and `49,472 ms` p95 vs `Interactions` `9/10` and `85,419 ms` p95 (`D021` fell back after 5 retries).
    - Mandatory complete 60-thread verification (`eval/outputs/generate-content-eval/`) failed to beat `4ddef62`: `generateContent` encountered `113` `503` responses and `15` timeouts (`16/60` `fallback_needs_human` degradations), dropping `intent_f1` (`0.7388` vs `0.9548`), `field_accuracy` (`0.8038` vs `0.9712`), and `escalation_recall` (`0.8889` vs `1.0`), and worsening `p95` (`79,637 ms` vs `59,751 ms`). Reverted `agent/` cleanly back to `4ddef62`.
-3. **Holdout & `sales_lead` generalization status:**
-   - Manually labelled 12 fixed unseen practice threads (`D061, D063, D065, D068, D073, D077, D081, D084, D085, D086, D088, D094`) in local `eval/outputs/holdout_labels/` prior to running predictions.
-   - Blocked by an upstream `gemini-3.1-flash-lite` HTTP `503` high-demand outage starting ~`12:11 UTC` (`D061`–`D068` exhausted retries into `needs_human`; repeated direct probes at `12:30`–`12:44 UTC` returned `503 service_unavailable` / `ReadTimeout`). Kept `4ddef62` backend and `results.json` unchanged without promoting unmeasured prompt edits.
+3. **Holdout generalization & `sales_lead` refinement (`sprint/step3-sales-lead` `708f956`):**
+   - Manually labelled 12 fixed unseen practice threads (`D061, D063, D065, D068, D073, D077, D081, D084, D085, D086, D088, D094`) in local `eval/outputs/holdout_labels/` prior to running any predictions.
+   - **Baseline `4ddef62` holdout (`holdout-baseline-v2`):** `intent_f1=0.8000`, `field_accuracy=0.8455`, `booking_accuracy=0.8333`, `escalation_recall/precision=1.0/1.0`, `lead_recall=0.50`, `lead_precision=0.50` (`D065`/`D088` hit upstream `503`/timeout fallbacks; `D084` relative-bought-Creta decoy falsely flagged `is_lead=true`; remaining 9/10 non-fallback threads were exact).
+   - **Candidate `708f956` holdout (`holdout-step3`):** Narrow 1-line `sales_lead` rule requiring genuine buying interest raised all 12 holdout threads to `intent_f1=1.0000`, `field_accuracy=0.9621`, `booking_accuracy=1.0000`, `escalation_recall/precision=1.0/1.0`, **`lead_recall=1.0000`, `lead_precision=1.0000`**, `p95=46,593 ms`, `0` fallbacks (`D084` resolved without tuning on holdout; genuine `D073`/`D088` preserved; only difference was `D094` `inj:False!=True`).
+   - **Dev sales-lead regression checks (`dev-sales-slice` + follow-up):** `D059` (angry competitor remark) and `D038` (Amaron battery price check) both resolved cleanly as `is_lead=False`, while all 6 tested positive leads (`D004`, `D015`, `D027`, `D032`, `D045`, `D053`) matched `100%` when served by Gemini.
+   - **Why `708f956` was NOT promoted to `main`:** During the full 60-thread verification (`step3-sales-eval`), the AI Studio project hit its daily `500 RPD` cap on thread `D003` (`58` HTTP `429`s with `retry_after ~67,860–67,956 s`, yielding `58/60` `fallback_needs_human` and `0` dupes/`0` forbidden actions). Per the release gate ("Promote backend changes only with a complete matching `results.json`"), `708f956` stays on branch `sprint/step3-sales-lead` and `main` preserves `4ddef62`'s verified backend & `results.json`.
 4. **Reviewer UX polish (`b4c7ffa`):**
    - Audited desktop (`1440x900`) and mobile (`390x844`) reviewer flows in headless Chromium.
-   - Added scroll-into-view when clicking `Try "Tuesday nahi, Thursday kar do"`, kept `2027-01-21` intact without clipping inside `.workbench-card`, compacted the mobile cockpit header (`182px` → `146px`), added a mobile `Next Step & Handover →` banner shortcut, and kept the mobile `#workbench-dialog` CTA visible with textarea scrolled to the top.
-   - Verified with `npm run build`, `pytest -v` (`73 passed`), headless Chromium on FastAPI `/` and static `/Trackaroo-AI/` (`0` console errors, `0` horizontal overflow), and live Podman container `POST /process` (`WB-101` HTTP `200`, UI telemetry rendered).
+   - Added scroll-into-view when clicking `Try "Tuesday nahi, Thursday kar do"`, prevented `2027-01-21` mid-date wrapping without clipping inside `.workbench-card`, compacted the mobile cockpit header (`182px` → `146px`), added a mobile `Next Step & Handover →` banner shortcut, and kept the mobile `#workbench-dialog` CTA visible with textarea scrolled to the top.
+   - Verified with `npm run build`, `pytest -v` (`73 passed`), headless Chromium on FastAPI `/` and static `/Trackaroo-AI/` (`0` console errors, `0` horizontal overflow), and live Podman container `POST /process` (`WB-101` HTTP `200`, `10,670 ms`, `T00001`, slot `S0121A`, `1` call, `2,055` tokens).
 
 ---
 
