@@ -12,9 +12,9 @@ The public landing page and `/app` cockpit run entirely on synthetic demo cases 
 ## Quick demo walkthrough
 
 1. Open the [landing page](https://roonakyadav.github.io/Trackaroo-AI/) and click **Try “Tuesday nahi, Thursday kar do”** to preview how `DEMO-101` resolves the customer's SMS correction against the thread clock (`S0121A`), or switch to **2. Hindi Safety Risk** and **3. Exchange Lead**.
-2. Click **Inspect in Cockpit →** (or open `/app/` directly) to deep-link into the 3-panel cockpit (`Ticket Queue`, `Customer Conversation`, `Ticket & Advisor Actions`) with `SYNTHETIC DEMO · LOCAL BROWSER STATE` shown in the header.
-3. Filter or search the queue (`/` focuses search, `↑`/`↓` or `j`/`k` navigates tickets), then click any evidence chip (e.g., **Inspect (m3)** under *Requested Slot* or **Sales Lead**) to scroll to the source message and highlight the supporting words—or see **Evidence unavailable** when a field lacks an explicit span (`Esc` clears highlights).
-4. Click **Mark for Human Review (r)** and add an advisor review note; reload `/app/` to confirm local demo state persists in `localStorage`, or click **Reset Demo State** to restore defaults.
+2. Click **Inspect in Cockpit →** (or open `/app/` directly) to deep-link into the 3-panel advisor desk (`Customer Messages`, `Messages`, `What To Do Next`) with `SAMPLE DEMO · SAVED IN BROWSER` shown in the header and a plain-language **Recommended Next Step** card at the top right.
+3. Filter or search the customer list (`/` focuses search, `↑`/`↓` or `j`/`k` navigates customers), then click **See in chat** under any summary detail (or **No quote in chat** when matched from profile rather than a direct quote; `Esc` clears highlights).
+4. Click **Flag for Follow-up / Manager** (`r` shortcut) and add a handover note for your team; reload `/app/` to confirm local demo state persists in `localStorage`, or click **Reset Sample Cases** to restore defaults. Technical JSON and AI usage stay tucked inside a collapsed details section at the bottom right.
 
 ## Measured results and provider quota behavior
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="../assets/bayline-icon.png" />
-    <title>Service Advisor Cockpit — Bayline by Trackaroo</title>
+    <title>Service Advisor Desk — Bayline by Trackaroo</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,75 +15,75 @@
     <link rel="stylesheet" href="../src/styles/cockpit.css" />
   </head>
   <body class="cockpit-body">
-    <a class="skip-link" href="#panel-queue">Skip to ticket queue</a>
+    <a class="skip-link" href="#panel-queue">Skip to customer list</a>
 
     <header class="cockpit-header">
       <div class="cockpit-brand">
-        <h1>Bayline Advisor Cockpit</h1>
-        <span class="demo-banner-pill" title="Runs entirely on synthetic browser demo threads and localStorage">
-          SYNTHETIC DEMO · LOCAL BROWSER STATE
+        <h1>Bayline Advisor Desk</h1>
+        <span class="demo-banner-pill" title="Sample customer messages saved locally in your browser">
+          SAMPLE DEMO · SAVED IN BROWSER
         </span>
       </div>
       <div class="cockpit-header-actions">
         <a class="header-link" href="../">&larr; Overview</a>
-        <button type="button" class="header-btn" id="reset-demo-btn">Reset Demo State</button>
+        <button type="button" class="header-btn" id="reset-demo-btn">Reset Sample Cases</button>
       </div>
     </header>
 
-    <nav class="mobile-panel-bar" role="tablist" aria-label="Cockpit panels">
+    <nav class="mobile-panel-bar" role="tablist" aria-label="Desk sections">
       <button type="button" class="mobile-tab" role="tab" data-mobile-panel="queue" aria-selected="true">
-        Queue
+        Customers
       </button>
       <button type="button" class="mobile-tab" role="tab" data-mobile-panel="thread" aria-selected="false">
-        Conversation
+        Messages
       </button>
       <button type="button" class="mobile-tab" role="tab" data-mobile-panel="actions" aria-selected="false">
-        Actions &amp; Ticket
+        Next Step
       </button>
     </nav>
 
     <main class="workspace">
-      <section class="panel" id="panel-queue" aria-label="Ticket queue">
+      <section class="panel" id="panel-queue" aria-label="Customer list">
         <div class="panel-header">
-          <h2 class="panel-title">Ticket Queue (<span id="queue-count">0</span>)</h2>
+          <h2 class="panel-title">Customer Messages (<span id="queue-count">0</span>)</h2>
           <div class="search-group">
             <label class="search-label" for="queue-search">
-              Search queue (<span class="kbd">/</span>)
+              Find customer or car number
             </label>
             <input
               id="queue-search"
               class="search-input"
               type="search"
-              placeholder="Name, plate, model, thread ID..."
+              placeholder="Search name, car model, number plate..."
               autocomplete="off"
             />
           </div>
-          <div class="filter-row" id="filter-row" role="group" aria-label="Filter tickets"></div>
+          <div class="filter-row" id="filter-row" role="group" aria-label="Filter customer messages"></div>
         </div>
         <div class="panel-scroll">
           <ul class="queue-list" id="queue-list"></ul>
           <div class="empty-state" id="queue-empty" hidden>
-            <strong>No matching demo tickets</strong>
-            <p class="queue-meta">Try clearing the search query or switching queue filters.</p>
-            <button type="button" class="btn" id="clear-filters-btn">Clear filters</button>
+            <strong>No matching customers</strong>
+            <p class="queue-meta">Try clearing the search box or choosing “All”.</p>
+            <button type="button" class="btn" id="clear-filters-btn">Show all customers</button>
           </div>
         </div>
       </section>
 
-      <section class="panel" id="panel-thread" aria-label="Customer conversation" data-mobile-hidden="true">
+      <section class="panel" id="panel-thread" aria-label="Customer chat" data-mobile-hidden="true">
         <div class="panel-header" id="thread-header"></div>
         <div class="panel-scroll" id="thread-scroll">
           <ul class="message-list" id="message-list"></ul>
           <div class="empty-state" id="thread-empty" hidden>
-            <strong>No conversation selected</strong>
-            <p class="queue-meta">Select a thread from the queue to inspect messages and evidence.</p>
+            <strong>Select a customer on the left</strong>
+            <p class="queue-meta">Pick any customer to read their messages and see what to do next.</p>
           </div>
         </div>
       </section>
 
-      <aside class="panel" id="panel-actions" aria-label="Ticket details and advisor actions" data-mobile-hidden="true">
+      <aside class="panel" id="panel-actions" aria-label="Next step and service details" data-mobile-hidden="true">
         <div class="panel-header">
-          <h2 class="panel-title">Ticket &amp; Advisor Actions</h2>
+          <h2 class="panel-title">What To Do Next</h2>
         </div>
         <div class="panel-scroll" id="actions-scroll"></div>
       </aside>

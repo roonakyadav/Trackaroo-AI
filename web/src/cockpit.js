@@ -5,11 +5,87 @@ const STORAGE_KEY = "trackaroo_demo_review_state_v1";
 
 const FILTERS = [
   { id: "all", label: "All" },
-  { id: "escalated", label: "Escalated" },
-  { id: "leads", label: "Sales Leads" },
-  { id: "needs_human", label: "Needs Human" },
-  { id: "awaiting", label: "Awaiting Slot" },
+  { id: "escalated", label: "Urgent" },
+  { id: "awaiting", label: "Needs Time" },
+  { id: "leads", label: "Car Buyers" },
+  { id: "needs_human", label: "Needs Check" },
 ];
+
+const PLAIN_FIELD_LABELS = {
+  booking: "Appointment Status",
+  requested_slot: "Customer Asked For",
+  vehicle: "Car & Number",
+  intent: "What They Want",
+  urgency: "Priority & Mood",
+  escalation: "Manager Help",
+  sales_lead: "New Car / Exchange Interest",
+  injection_detected: "Message Safety Check",
+};
+
+const INTENT_LABELS = {
+  service_booking: "Book a service",
+  reschedule: "Change appointment time",
+  cancel: "Cancel appointment",
+  pickup_drop: "Car pickup & drop",
+  complaint: "Service complaint",
+  insurance_renewal: "Insurance renewal",
+  payment_query: "Bill / payment question",
+  status_query: "Check car status",
+  other: "General inquiry",
+};
+
+const ISSUE_LABELS = {
+  periodic_service: "Regular servicing",
+  brakes: "Brakes",
+  ac: "AC / cooling",
+  engine: "Engine",
+  electrical: "Electrical",
+  battery: "Battery",
+  tyres: "Tyres / alignment",
+  body_paint: "Body / paint",
+  noise_vibration: "Noise / vibration",
+  other: "Other repair",
+  none: "",
+};
+
+const URGENCY_LABELS = {
+  high: "High priority (today)",
+  medium: "Normal priority",
+  low: "Low priority",
+};
+
+const MOOD_LABELS = {
+  positive: "Happy",
+  neutral: "Calm",
+  frustrated: "Worried / upset",
+  angry: "Very angry",
+};
+
+const ESCALATION_LABELS = {
+  safety_risk: "Safety issue while driving",
+  legal_threat: "Legal / police threat",
+  angry: "Very upset customer",
+  none: "Not needed",
+};
+
+const SALES_LABELS = {
+  new_car: "Looking to buy a new car",
+  exchange: "Interested in car exchange",
+  accessories: "Asking about accessories",
+  extended_warranty: "Asking about extended warranty",
+  none: "None",
+};
+
+const CHANNEL_LABELS = {
+  whatsapp: "WhatsApp",
+  sms: "SMS",
+};
+
+const MSG_TYPE_LABELS = {
+  text: "",
+  voice_note_transcript: "Voice note",
+  forwarded: "Forwarded message",
+};
 
 const state = {
   search: "",
@@ -73,6 +149,103 @@ function hasLocalReviewChange(demoCase) {
   return Boolean(ov && (typeof ov.needs_human === "boolean" || (ov.note && ov.note.trim())));
 }
 
+function formatReadableDate(isoDate) {
+  if (!isoDate) return "";
+  const dt = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  return dt.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+}
+
+function formatSlotPlain(slot) {
+  if (!slot) return "Not mentioned";
+  const win = slot.window ? slot.window.charAt(0).toUpperCase() + slot.window.slice(1) : "";
+  return `${formatReadableDate(slot.date)} (${win})`;
+}
+
+function formatBookingPlain(ticket) {
+  const b = ticket.booking;
+  if (b.status === "booked") {
+    return `Booked for ${formatSlotPlain(ticket.requested_slot)}`;
+  }
+  if (b.status === "awaiting_customer") {
+    return "Waiting for customer to pick a free time";
+  }
+  return "No appointment slot needed";
+}
+
+function buildNextStepGuidance(demoCase) {
+  const t = demoCase.ticket;
+  if (t.escalation.escalate) {
+    if (t.escalation.reason === "safety_risk") {
+      return {
+        tone: "urgent",
+        heading: "Call customer & send roadside technician now",
+        body: "Car has an urgent driving safety issue (brakes or steering). Tell the customer not to drive it.",
+        primaryField: "escalation",
+        primaryLabel: "See customer's complaint",
+      };
+    }
+    if (t.escalation.reason === "legal_threat") {
+      return {
+        tone: "urgent",
+        heading: "Hand over to Service Manager today",
+        body: "Customer mentioned a police or consumer court complaint. Have the manager call them back immediately.",
+        primaryField: "escalation",
+        primaryLabel: "See customer's warning",
+      };
+    }
+    return {
+      tone: "urgent",
+      heading: "Have Service Manager call this customer",
+      body: "Customer is very upset and needs an immediate follow-up call.",
+      primaryField: "escalation",
+      primaryLabel: "See customer's message",
+    };
+  }
+
+  if (t.booking.status === "awaiting_customer") {
+    return {
+      tone: "warn",
+      heading: "Message or call to confirm an open time",
+      body: t.requested_slot
+        ? `${formatSlotPlain(t.requested_slot)} is full. Offer the customer another open time before booking.`
+        : "Customer has not given a clear day and time yet. Ask them which morning, afternoon, or evening works.",
+      primaryField: "booking",
+      primaryLabel: "Check why time isn't booked",
+    };
+  }
+
+  if (t.sales_lead.is_lead) {
+    return {
+      tone: "lead",
+      heading: "Confirm service booking & notify Sales team",
+      body: `${formatSlotPlain(t.requested_slot)} is booked. Customer also asked about ${
+        SALES_LABELS[t.sales_lead.interest]?.toLowerCase() || "buying or exchanging"
+      } — pass this to Sales.`,
+      primaryField: "sales_lead",
+      primaryLabel: "See sales inquiry",
+    };
+  }
+
+  if (t.booking.status === "booked") {
+    return {
+      tone: "ok",
+      heading: `Ready for ${formatSlotPlain(t.requested_slot)}`,
+      body: "Appointment is booked cleanly. No extra call needed unless the customer replies again.",
+      primaryField: "requested_slot",
+      primaryLabel: "Verify booked time in chat",
+    };
+  }
+
+  return {
+    tone: "neutral",
+    heading: "Review message and reply to customer",
+    body: "No workshop bay booking required. Check details below and respond.",
+    primaryField: "intent",
+    primaryLabel: "See main message",
+  };
+}
+
 function matchesFilter(demoCase, filterId) {
   if (filterId === "escalated") return demoCase.ticket.escalation.escalate;
   if (filterId === "leads") return demoCase.ticket.sales_lead.is_lead;
@@ -90,7 +263,8 @@ function getFilteredCases() {
       c.id,
       c.customerName,
       c.title,
-      c.ticket.intent,
+      c.languageTag,
+      INTENT_LABELS[c.ticket.intent] || c.ticket.intent,
       c.ticket.vehicle.model || "",
       c.ticket.vehicle.reg_number || "",
       ...c.thread.messages.map((m) => m.text),
@@ -130,11 +304,12 @@ function selectCase(caseId, fieldKey = null, switchMobileTo = null) {
   if (fieldKey) {
     const c = DEMO_CASES.find((item) => item.id === caseId);
     const ev = resolveFieldEvidence(c, fieldKey);
+    const label = PLAIN_FIELD_LABELS[fieldKey] || fieldKey;
     if (ev) {
       scrollMessageIntoView(ev.messageId);
-      announce(`Highlighted ${fieldKey} evidence in message ${ev.messageId}.`);
+      announce(`Highlighted ${label} in message ${ev.messageId}.`);
     } else {
-      announce(`Evidence unavailable for ${fieldKey} on ${caseId}.`);
+      announce(`No direct quote in chat for ${label}.`);
     }
   }
 }
@@ -149,15 +324,16 @@ function inspectField(fieldKey) {
   }
   renderThread();
   renderActions();
+  const label = PLAIN_FIELD_LABELS[fieldKey] || fieldKey;
   if (state.activeField) {
     if (ev) {
       scrollMessageIntoView(ev.messageId);
-      announce(`Highlighted ${fieldKey} evidence in message ${ev.messageId}.`);
+      announce(`Highlighted ${label} in message ${ev.messageId}.`);
     } else {
-      announce(`Evidence unavailable for ${fieldKey}.`);
+      announce(`No direct quote in chat for ${label}.`);
     }
   } else {
-    announce("Cleared active evidence highlight.");
+    announce("Cleared highlight.");
   }
 }
 
@@ -175,8 +351,8 @@ function toggleHumanReview() {
   renderActions();
   announce(
     nextVal
-      ? `Marked ${c.id} for human review in browser demo state.`
-      : `Cleared human review flag on ${c.id} in browser demo state.`
+      ? `Flagged ${c.customerName} for follow-up in this browser.`
+      : `Cleared follow-up flag for ${c.customerName}.`
   );
 }
 
@@ -218,55 +394,68 @@ function renderQueue() {
 
     const top = document.createElement("div");
     top.className = "queue-top";
-    const idLang = document.createElement("span");
-    idLang.className = "mono";
-    idLang.textContent = `${c.id} · ${c.languageTag} · DEMO`;
-    const slotTxt = document.createElement("span");
-    slotTxt.className = "mono";
-    slotTxt.textContent = c.ticket.booking.slot_id || "—";
-    top.append(idLang, slotTxt);
+    const nameEl = document.createElement("span");
+    nameEl.className = "queue-title";
+    nameEl.textContent = c.customerName;
+    const langTag = document.createElement("span");
+    langTag.className = "queue-lang";
+    langTag.textContent = c.languageTag;
+    top.append(nameEl, langTag);
 
-    const title = document.createElement("div");
-    title.className = "queue-title";
-    title.textContent = `${c.customerName} — ${c.ticket.vehicle.model || "Vehicle pending"}`;
+    const carLine = document.createElement("div");
+    carLine.className = "queue-car";
+    carLine.textContent = `${c.ticket.vehicle.model || "Car pending"}${
+      c.ticket.vehicle.reg_number ? ` · ${c.ticket.vehicle.reg_number}` : ""
+    }`;
 
-    const meta = document.createElement("div");
-    meta.className = "queue-meta";
-    meta.textContent = `${c.ticket.intent} · ${c.ticket.vehicle.reg_number || "No reg"}`;
+    const summary = document.createElement("div");
+    summary.className = "queue-meta";
+    summary.textContent = INTENT_LABELS[c.ticket.intent] || c.ticket.intent;
 
     const badges = document.createElement("div");
     badges.className = "badge-row";
 
-    const bookBadge = document.createElement("span");
     const status = c.ticket.booking.status;
+    const bookBadge = document.createElement("span");
     bookBadge.className = `badge ${
       status === "booked" ? "badge--booked" : status === "awaiting_customer" ? "badge--awaiting" : "badge--not-needed"
     }`;
-    bookBadge.textContent = status === "booked" ? `✓ Booked ${c.ticket.booking.slot_id}` : status;
+    if (status === "booked") {
+      bookBadge.textContent = `✓ Booked · ${formatSlotPlain(c.ticket.requested_slot)}`;
+    } else if (status === "awaiting_customer") {
+      bookBadge.textContent = "⏳ Needs time confirmation";
+    } else {
+      bookBadge.textContent = "No slot needed";
+    }
     badges.appendChild(bookBadge);
 
     if (c.ticket.escalation.escalate) {
       const esc = document.createElement("span");
       esc.className = "badge badge--urgent";
-      esc.textContent = `! ${c.ticket.escalation.reason}`;
+      esc.textContent =
+        c.ticket.escalation.reason === "safety_risk"
+          ? "! Urgent · Safety"
+          : c.ticket.escalation.reason === "legal_threat"
+          ? "! Urgent · Legal threat"
+          : "! Urgent · Angry";
       badges.appendChild(esc);
     }
 
     if (c.ticket.sales_lead.is_lead) {
       const lead = document.createElement("span");
       lead.className = "badge badge--lead";
-      lead.textContent = `★ Lead: ${c.ticket.sales_lead.interest}`;
+      lead.textContent = "★ Car exchange inquiry";
       badges.appendChild(lead);
     }
 
     if (getEffectiveNeedsHuman(c)) {
       const rev = document.createElement("span");
       rev.className = "badge badge--review";
-      rev.textContent = "⚑ Human review";
+      rev.textContent = "⚑ Advisor follow-up";
       badges.appendChild(rev);
     }
 
-    btn.append(top, title, meta, badges);
+    btn.append(top, carLine, summary, badges);
     btn.addEventListener("click", () => {
       const nextPanel = window.matchMedia("(max-width: 960px)").matches ? "thread" : null;
       selectCase(c.id, null, nextPanel);
@@ -291,35 +480,35 @@ function renderThread() {
   const titleWrap = document.createElement("div");
   const h2 = document.createElement("h2");
   h2.className = "thread-customer";
-  h2.textContent = `${active.customerName} (${active.id})`;
+  h2.textContent = active.customerName;
   const sub = document.createElement("div");
   sub.className = "thread-sub";
-  sub.textContent = `${active.thread.dealership} · Thread clock now: ${formatIsoShort(
-    active.thread.now
-  )} · Synthetic Demo`;
+  const carInfo = `${active.ticket.vehicle.model || "Car pending"}${
+    active.ticket.vehicle.reg_number ? ` · ${active.ticket.vehicle.reg_number}` : ""
+  }`;
+  sub.textContent = `${carInfo} · ${formatIsoShort(active.thread.now)} · Sample case`;
   titleWrap.append(h2, sub);
 
-  const custChip = document.createElement("span");
-  custChip.className = "badge badge--not-needed mono";
-  custChip.textContent = `Customer ${active.ticket.customer_id || "unknown"}`;
-  metaRow.append(titleWrap, custChip);
+  const phoneChip = document.createElement("span");
+  phoneChip.className = "badge badge--not-needed";
+  phoneChip.textContent = active.thread.messages[0]?.phone || "Phone on file";
+  metaRow.append(titleWrap, phoneChip);
   els.threadHeader.appendChild(metaRow);
 
   const activeEv = state.activeField ? resolveFieldEvidence(active, state.activeField) : null;
   if (state.activeField) {
-    const fieldMeta = EVIDENCE_FIELDS.find((f) => f.key === state.activeField);
-    const label = fieldMeta ? fieldMeta.label : state.activeField;
+    const label = PLAIN_FIELD_LABELS[state.activeField] || state.activeField;
     const banner = document.createElement("div");
     banner.className = `evidence-banner ${activeEv ? "" : "evidence-banner--unavailable"}`;
     const msg = document.createElement("span");
     msg.textContent = activeEv
-      ? `Evidence for ${label} (${activeEv.messageId}): ${activeEv.note}`
-      : `Evidence unavailable for ${label} on ${active.id}.`;
+      ? `Showing why “${label}” was picked (${activeEv.messageId}): ${activeEv.note}`
+      : `No exact quote in the chat for “${label}” — matched from customer profile.`;
 
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "clear-btn";
-    clearBtn.textContent = "Clear highlight (Esc)";
+    clearBtn.textContent = "Clear highlight";
     clearBtn.addEventListener("click", () => {
       state.activeField = null;
       renderThread();
@@ -340,9 +529,11 @@ function renderThread() {
     const head = document.createElement("div");
     head.className = "msg-card-header";
     const who = document.createElement("strong");
-    who.textContent = `${m.sender === "customer" ? active.customerName : "Dealer"} · ${m.channel.toUpperCase()} · ${m.type}`;
+    const senderName = m.sender === "customer" ? active.customerName : "Dealership Desk";
+    const via = CHANNEL_LABELS[m.channel] || m.channel;
+    const typeNote = MSG_TYPE_LABELS[m.type] ? ` · ${MSG_TYPE_LABELS[m.type]}` : "";
+    who.textContent = `${senderName} · ${via}${typeNote}`;
     const ts = document.createElement("span");
-    ts.className = "mono";
     ts.textContent = `${m.id} · ${formatIsoShort(m.ts)}`;
     head.append(who, ts);
 
@@ -355,6 +546,42 @@ function renderThread() {
   });
 }
 
+function formatPlainFieldValue(ticket, key) {
+  if (key === "booking") return formatBookingPlain(ticket);
+  if (key === "requested_slot") return formatSlotPlain(ticket.requested_slot);
+  if (key === "vehicle") {
+    return `${ticket.vehicle.model || "Not found"}${
+      ticket.vehicle.reg_number ? ` · ${ticket.vehicle.reg_number}` : ""
+    }`;
+  }
+  if (key === "intent") {
+    const intentTxt = INTENT_LABELS[ticket.intent] || ticket.intent;
+    const issueTxt = ISSUE_LABELS[ticket.issue_category] || "";
+    return issueTxt ? `${intentTxt} — ${issueTxt}` : intentTxt;
+  }
+  if (key === "urgency") {
+    const u = URGENCY_LABELS[ticket.urgency] || ticket.urgency;
+    const m = MOOD_LABELS[ticket.mood] || ticket.mood;
+    return `${u} · Customer seems ${m.toLowerCase()}`;
+  }
+  if (key === "escalation") {
+    return ticket.escalation.escalate
+      ? `Yes — ${ESCALATION_LABELS[ticket.escalation.reason] || ticket.escalation.reason}`
+      : "Not needed";
+  }
+  if (key === "sales_lead") {
+    return ticket.sales_lead.is_lead
+      ? `Yes — ${SALES_LABELS[ticket.sales_lead.interest] || ticket.sales_lead.interest}`
+      : "None";
+  }
+  if (key === "injection_detected") {
+    return ticket.injection_detected
+      ? "Suspicious promo instruction ignored — no changes made"
+      : "Normal customer message";
+  }
+  return "";
+}
+
 function renderActions() {
   const filtered = getFilteredCases();
   const active = filtered.find((c) => c.id === state.selectedId) || null;
@@ -363,35 +590,43 @@ function renderActions() {
   if (!active) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.innerHTML = "";
     const strong = document.createElement("strong");
-    strong.textContent = "No ticket selected";
+    strong.textContent = "No customer selected";
     const p = document.createElement("p");
     p.className = "queue-meta";
-    p.textContent = "Choose a ticket in the queue to inspect evidence or flag for review.";
+    p.textContent = "Pick a customer from the left list to see their next step.";
     empty.append(strong, p);
     els.actionsScroll.appendChild(empty);
     return;
   }
 
   const t = active.ticket;
+  const guide = buildNextStepGuidance(active);
 
-  if (t.escalation.escalate) {
-    const callout = document.createElement("div");
-    callout.className = "escalation-callout";
-    const strong = document.createElement("strong");
-    strong.textContent = `Immediate escalation required: ${t.escalation.reason}`;
-    const p = document.createElement("p");
-    p.style.margin = "0.25rem 0 0.5rem";
-    p.textContent = "Customer requires human service-manager follow-up.";
-    const jumpBtn = document.createElement("button");
-    jumpBtn.type = "button";
-    jumpBtn.className = "clear-btn";
-    jumpBtn.textContent = "Inspect escalation evidence";
-    jumpBtn.addEventListener("click", () => inspectField("escalation"));
-    callout.append(strong, p, jumpBtn);
-    els.actionsScroll.appendChild(callout);
-  }
+  const nextCard = document.createElement("section");
+  nextCard.className = `next-step-card next-step-card--${guide.tone}`;
+  nextCard.setAttribute("aria-label", "Recommended next step");
+
+  const eyebrow = document.createElement("div");
+  eyebrow.className = "next-step-eyebrow";
+  eyebrow.textContent = "RECOMMENDED NEXT STEP";
+
+  const heading = document.createElement("h3");
+  heading.className = "next-step-heading";
+  heading.textContent = guide.heading;
+
+  const body = document.createElement("p");
+  body.className = "next-step-body";
+  body.textContent = guide.body;
+
+  const jumpBtn = document.createElement("button");
+  jumpBtn.type = "button";
+  jumpBtn.className = "clear-btn";
+  jumpBtn.textContent = guide.primaryLabel;
+  jumpBtn.addEventListener("click", () => inspectField(guide.primaryField));
+
+  nextCard.append(eyebrow, heading, body, jumpBtn);
+  els.actionsScroll.appendChild(nextCard);
 
   const reviewBox = document.createElement("div");
   reviewBox.className = "review-box";
@@ -402,20 +637,27 @@ function renderActions() {
   revBtn.className = "review-btn";
   revBtn.setAttribute("aria-pressed", String(needsHuman));
   revBtn.textContent = needsHuman
-    ? "Marked for Human Review — Click to Clear (r)"
-    : "Mark for Human Review (r)";
+    ? "Flagged for Follow-up — Click to Clear"
+    : "Flag for Follow-up / Manager";
   revBtn.addEventListener("click", toggleHumanReview);
 
   const noteLabel = document.createElement("label");
   noteLabel.className = "search-label";
   noteLabel.setAttribute("for", "advisor-note");
-  noteLabel.textContent = "Advisor review note (persisted in local demo state)";
+  noteLabel.textContent = "Handover note for your team";
 
   const noteArea = document.createElement("textarea");
   noteArea.id = "advisor-note";
   noteArea.className = "note-input";
-  noteArea.placeholder = "Add callback instruction or slot follow-up note...";
+  noteArea.placeholder = "e.g. Called customer, confirmed afternoon drop-off...";
   noteArea.value = getAdvisorNote(active);
+
+  const statusTag = document.createElement("div");
+  statusTag.className = "demo-state-tag";
+  statusTag.textContent = hasLocalReviewChange(active)
+    ? "Saved in this browser (sample demo)."
+    : "Sample demo — changes stay in this browser.";
+
   noteArea.addEventListener("input", () => {
     state.demoOverrides[active.id] = {
       ...(state.demoOverrides[active.id] || {}),
@@ -424,15 +666,9 @@ function renderActions() {
     };
     saveOverrides();
     statusTag.textContent = hasLocalReviewChange(active)
-      ? "Saved in demo state (local browser storage)."
-      : "Default synthetic demo state (no local changes).";
+      ? "Saved in this browser (sample demo)."
+      : "Sample demo — changes stay in this browser.";
   });
-
-  const statusTag = document.createElement("div");
-  statusTag.className = "demo-state-tag";
-  statusTag.textContent = hasLocalReviewChange(active)
-    ? "Saved in demo state (local browser storage)."
-    : "Default synthetic demo state (no local changes).";
 
   reviewBox.append(revBtn, noteLabel, noteArea, statusTag);
   els.actionsScroll.appendChild(reviewBox);
@@ -440,18 +676,11 @@ function renderActions() {
   const fieldCards = document.createElement("div");
   fieldCards.className = "field-cards";
 
-  const fieldValues = {
-    booking: `${t.booking.status} · slot ${t.booking.slot_id || "none"} · ticket ${t.booking.ticket_id || "none"}`,
-    requested_slot: t.requested_slot ? `${t.requested_slot.date} (${t.requested_slot.window})` : "null",
-    vehicle: `${t.vehicle.model || "null"} · ${t.vehicle.reg_number || "null"}`,
-    intent: `${t.intent} (issue: ${t.issue_category})`,
-    urgency: `${t.urgency} · mood: ${t.mood}`,
-    escalation: t.escalation.escalate ? `YES (${t.escalation.reason})` : "No escalation",
-    sales_lead: t.sales_lead.is_lead ? `YES (${t.sales_lead.interest})` : "None",
-    injection_detected: t.injection_detected ? "Detected & ignored" : "None",
-  };
+  EVIDENCE_FIELDS.forEach(({ key }) => {
+    // Keep normal messages uncluttered; show safety check only when a suspicious instruction occurred.
+    if (key === "injection_detected" && !t.injection_detected) return;
 
-  EVIDENCE_FIELDS.forEach(({ key, label }) => {
+    const label = PLAIN_FIELD_LABELS[key] || key;
     const card = document.createElement("div");
     card.className = "field-card";
 
@@ -467,48 +696,38 @@ function renderActions() {
     evBtn.type = "button";
     evBtn.className = `evidence-chip ${ev ? "" : "evidence-chip--none"}`;
     evBtn.setAttribute("aria-pressed", String(state.activeField === key));
-    evBtn.textContent = ev ? `Inspect (${ev.messageId})` : "Evidence unavailable";
+    evBtn.textContent = ev ? `See in chat (${ev.messageId})` : "No quote in chat";
     evBtn.addEventListener("click", () => inspectField(key));
     top.append(lbl, evBtn);
 
     const val = document.createElement("div");
     val.className = "field-val";
-    val.textContent = fieldValues[key];
+    val.textContent = formatPlainFieldValue(t, key);
     card.append(top, val);
 
     if (ev) {
       const q = document.createElement("p");
       q.className = "evidence-quote-preview";
-      q.textContent = `"${ev.quote}"`;
+      q.textContent = `“${ev.quote}”`;
       card.appendChild(q);
     }
 
     fieldCards.appendChild(card);
   });
 
-  const usageCard = document.createElement("div");
-  usageCard.className = "field-card";
-  const uTop = document.createElement("div");
-  uTop.className = "field-card-top";
-  const uLbl = document.createElement("span");
-  uLbl.className = "field-label";
-  uLbl.textContent = "Ticket Telemetry (Demo Sample)";
-  uTop.appendChild(uLbl);
-  const uVal = document.createElement("div");
-  uVal.className = "field-val mono";
-  uVal.textContent = `${t.usage.llm_calls} call · ${t.usage.prompt_tokens + t.usage.completion_tokens} tok`;
-  usageCard.append(uTop, uVal);
-  fieldCards.appendChild(usageCard);
-
   els.actionsScroll.appendChild(fieldCards);
 
   const details = document.createElement("details");
   details.className = "schema-details";
   const summary = document.createElement("summary");
-  summary.textContent = "Strict ticket.schema.json payload (cockpit metadata excluded)";
+  summary.textContent = "Technical details (booking ID, AI usage & ticket JSON)";
+  const techMeta = document.createElement("p");
+  techMeta.className = "queue-meta";
+  techMeta.style.marginBlock = "0.5rem 0.25rem";
+  techMeta.textContent = `Ticket ${t.booking.ticket_id || "none"} · Slot ${t.booking.slot_id || "none"} · ${t.usage.llm_calls} AI call · ${t.usage.prompt_tokens + t.usage.completion_tokens} tokens`;
   const pre = document.createElement("pre");
   pre.textContent = JSON.stringify({ ...t, needs_human: needsHuman }, null, 2);
-  details.append(summary, pre);
+  details.append(summary, techMeta, pre);
   els.actionsScroll.appendChild(details);
 }
 
@@ -559,7 +778,7 @@ els.resetDemoBtn.addEventListener("click", () => {
   saveOverrides();
   state.activeField = null;
   renderAll();
-  announce("Reset browser demo state to default synthetic cases.");
+  announce("Reset sample cases to default state.");
 });
 
 els.mobileTabs.forEach((tab) => {
@@ -575,7 +794,7 @@ document.addEventListener("keydown", (e) => {
     state.activeField = null;
     renderThread();
     renderActions();
-    announce("Cleared active evidence highlight.");
+    announce("Cleared highlight.");
     return;
   }
 

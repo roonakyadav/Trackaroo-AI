@@ -88,7 +88,8 @@ def test_web_dist_built_and_served_by_fastapi():
 
         r_app = client.get("/app/")
         assert r_app.status_code == 200
-        assert "Bayline Advisor Cockpit" in r_app.text
+        assert "Bayline Advisor Desk" in r_app.text
+        assert "What To Do Next" in r_app.text
         assert 'href="../assets/bayline-icon.png"' in r_app.text
         assert '"/assets/' not in r_app.text
 
