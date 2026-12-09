@@ -45,20 +45,29 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 1.25rem;
+  gap: 0.9rem 1.25rem;
 }
 
-.primary-nav a {
+.primary-nav a:not(.btn) {
   color: var(--ink-primary);
   text-decoration: none;
   font-size: 0.94rem;
   font-weight: 500;
 }
 
-.primary-nav a:hover {
+.primary-nav a:not(.btn):hover {
   text-decoration: underline;
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
+}
+
+@media (max-width: 520px) {
+  .brand-sub {
+    display: none;
+  }
+  .primary-nav {
+    gap: 0.65rem;
+  }
 }
 
 .btn {

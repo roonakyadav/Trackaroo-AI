@@ -2,7 +2,8 @@
 .cockpit-body {
   display: flex;
   flex-direction: column;
-  min-block-size: 100dvh;
+  block-size: 100dvh;
+  overflow: clip;
   background: var(--bg-canvas);
 }
 
@@ -567,14 +568,19 @@
 @media (max-width: 960px) {
   .mobile-panel-bar {
     display: flex;
+    flex: 0 0 auto;
   }
 
   .workspace {
+    flex: 1 1 auto;
+    min-block-size: 0;
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .panel {
     border-inline-end: none;
+    min-block-size: 0;
   }
 
   .panel[data-mobile-hidden="true"] {

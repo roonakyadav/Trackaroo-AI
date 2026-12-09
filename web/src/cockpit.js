@@ -584,7 +584,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/") {
     e.preventDefault();
     if (window.matchMedia("(max-width: 960px)").matches) setMobilePanel("queue");
-    els.queueSearch.focus();
+    window.requestAnimationFrame(() => els.queueSearch.focus());
     return;
   }
 
