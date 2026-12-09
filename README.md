@@ -199,7 +199,7 @@ unset LLM_API_KEY GEMINI_API_KEY
 | `DECISIONS.md` | One-page engineering summary (models, rate-limit failover, dropped ideas, remaining gaps) |
 | `results.json` | Measured 60-thread dev metrics matching the evaluated agent |
 | `tests/`, `scripts/` | 67 automated agent/mock-tools/web tests + live HTTP replay check |
-| `ai-logs/` | Redacted Antigravity milestone session exports and review log |
+| `ai-logs/` | Human-readable Markdown & clean redacted JSONL AI session logs (M1–M6) |
 | `docs/assets/` | Desktop & mobile UI screenshots displayed in this README |
 | `.github/workflows/pages.yml` | GitHub Pages build & deploy workflow for `web/` |
 | `docker-compose.yml` | Builds and wires `agent` (`8000`) and `mock-tools` (`8081`) |
