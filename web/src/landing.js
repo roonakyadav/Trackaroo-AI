@@ -118,8 +118,11 @@ function renderScenario() {
       oldSpan.className = "slot-strike";
       oldSpan.textContent = "Tue 19 morning";
       const newSpan = document.createElement("span");
-      newSpan.className = "mono";
-      newSpan.textContent = "2027-01-21 afternoon (S0121A)";
+      newSpan.className = "mono slot-new";
+      const dateToken = document.createElement("span");
+      dateToken.className = "slot-date";
+      dateToken.textContent = "2027-01-21";
+      newSpan.append(dateToken, " afternoon (S0121A)");
       slotDd.append(oldSpan, newSpan);
     } else {
       slotDd.textContent = "2027-01-19 morning (pre-change)";
@@ -204,6 +207,14 @@ tryCorrectionBtn.addEventListener("click", () => {
   activeScenarioId = "DEMO-101";
   correctionApplied = false;
   renderScenario();
+  const card = document.querySelector(".workbench-card");
+  if (card) {
+    const r = card.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+    }
+  }
   window.setTimeout(() => {
     correctionApplied = true;
     renderScenario();

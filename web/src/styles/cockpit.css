@@ -359,6 +359,16 @@
   cursor: pointer;
 }
 
+.evidence-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.mobile-only-btn {
+  display: none;
+}
+
 .message-list {
   list-style: none;
   padding: 0;
@@ -853,6 +863,56 @@
 }
 
 @media (max-width: 960px) {
+  .cockpit-header {
+    padding-inline: 0.75rem;
+    padding-block: 0.48rem;
+    gap: 0.42rem;
+  }
+
+  .cockpit-brand {
+    gap: 0.45rem;
+  }
+
+  .cockpit-brand h1 {
+    font-size: 1.08rem;
+  }
+
+  .demo-banner-pill {
+    font-size: 0.7rem;
+    padding: 0.16rem 0.48rem;
+  }
+
+  .cockpit-header-actions {
+    gap: 0.4rem;
+  }
+
+  .header-link,
+  .header-btn {
+    min-block-size: 2.05rem;
+    padding-inline: 0.58rem;
+    font-size: 0.78rem;
+  }
+
+  .mobile-only-btn {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .workbench-dialog {
+    padding: 0.9rem;
+    width: calc(100vw - 1.25rem);
+  }
+
+  .workbench-dialog[open] {
+    gap: 0.55rem;
+  }
+
+  .workbench-textarea {
+    min-block-size: 8.5rem;
+    block-size: clamp(8.5rem, 23dvh, 13rem);
+    font-size: 0.78rem;
+  }
+
   .mobile-panel-bar {
     display: flex;
     flex: 0 0 auto;

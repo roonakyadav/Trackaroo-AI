@@ -532,6 +532,18 @@ function renderThread() {
       ? `No verbatim span in chat for “${label}” — derived from ${active.ticket.customer_id ? "customer profile or " : ""}ticket classification.`
       : `No exact quote in the chat for “${label}” — matched from customer profile.`;
 
+    const bannerActions = document.createElement("div");
+    bannerActions.className = "evidence-banner-actions";
+
+    const nextStepJumpBtn = document.createElement("button");
+    nextStepJumpBtn.type = "button";
+    nextStepJumpBtn.className = "clear-btn mobile-only-btn";
+    nextStepJumpBtn.textContent = "Next Step & Handover →";
+    nextStepJumpBtn.addEventListener("click", () => {
+      setMobilePanel("actions");
+      announce("Switched to What To Do Next and handover panel.");
+    });
+
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "clear-btn";
@@ -541,7 +553,8 @@ function renderThread() {
       renderThread();
       renderActions();
     });
-    banner.append(msg, clearBtn);
+    bannerActions.append(nextStepJumpBtn, clearBtn);
+    banner.append(msg, bannerActions);
     els.threadHeader.appendChild(banner);
   }
 
@@ -864,6 +877,8 @@ function loadTemplateIntoWorkbench(caseId) {
   const clone = structuredClone(src.thread);
   clone.thread_id = `WB-${src.id.replace("DEMO-", "")}`;
   els.workbenchJson.value = JSON.stringify(clone, null, 2);
+  els.workbenchJson.setSelectionRange?.(0, 0);
+  els.workbenchJson.scrollTop = 0;
   setWorkbenchState("idle", `Loaded ${src.id} template as ${clone.thread_id}. Edit freely or submit to POST /process.`);
 }
 
@@ -875,6 +890,8 @@ function openWorkbench() {
   }
   updateApiBadges();
   els.workbenchDialog.showModal();
+  els.workbenchJson.setSelectionRange?.(0, 0);
+  els.workbenchJson.scrollTop = 0;
 }
 
 function stopWorkbenchTicker() {
