@@ -1,6 +1,7 @@
 """FastAPI entrypoint exposing POST /process, GET /health, and static UI at / and /app."""
 import logging
 from pathlib import Path
+import sys
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
@@ -16,11 +17,11 @@ WEB_DIST_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
 def _configure_logging() -> None:
-    """Ensure trackaroo.* INFO logs emit cleanly under uvicorn without duplicating pytest caplog."""
+    """Ensure trackaroo.* INFO logs emit to stdout under uvicorn without duplicating pytest caplog."""
     pkg_logger = logging.getLogger("trackaroo")
     pkg_logger.setLevel(logging.INFO)
     if not pkg_logger.handlers and not logging.getLogger().handlers:
-        handler = logging.StreamHandler()
+        handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
         pkg_logger.addHandler(handler)
         pkg_logger.propagate = False
