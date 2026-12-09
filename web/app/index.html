@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Service Advisor Cockpit — Bayline by Trackaroo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../src/styles/tokens.css" />
+    <link rel="stylesheet" href="../src/styles/cockpit.css" />
+  </head>
+  <body class="cockpit-body">
+    <a class="skip-link" href="#panel-queue">Skip to ticket queue</a>
+
+    <header class="cockpit-header">
+      <div class="cockpit-brand">
+        <h1>Bayline Advisor Cockpit</h1>
+        <span class="demo-banner-pill" title="Runs entirely on synthetic browser demo threads and localStorage">
+          DEMO DATA · LOCAL BROWSER STATE
+        </span>
+      </div>
+      <div class="cockpit-header-actions">
+        <a class="header-link" href="../">&larr; Overview</a>
+        <button type="button" class="header-btn" id="reset-demo-btn">Reset Demo State</button>
+      </div>
+    </header>
+
+    <nav class="mobile-panel-bar" role="tablist" aria-label="Cockpit panels">
+      <button type="button" class="mobile-tab" role="tab" data-mobile-panel="queue" aria-selected="true">
+        Queue
+      </button>
+      <button type="button" class="mobile-tab" role="tab" data-mobile-panel="thread" aria-selected="false">
+        Conversation
+      </button>
+      <button type="button" class="mobile-tab" role="tab" data-mobile-panel="actions" aria-selected="false">
+        Actions &amp; Ticket
+      </button>
+    </nav>
+
+    <main class="workspace">
+      <section class="panel" id="panel-queue" aria-label="Ticket queue">
+        <div class="panel-header">
+          <h2 class="panel-title">Ticket Queue (<span id="queue-count">0</span>)</h2>
+          <div class="search-group">
+            <label class="search-label" for="queue-search">
+              Search queue (<span class="kbd">/</span>)
+            </label>
+            <input
+              id="queue-search"
+              class="search-input"
+              type="search"
+              placeholder="Name, plate, model, thread ID..."
+              autocomplete="off"
+            />
+          </div>
+          <div class="filter-row" id="filter-row" role="group" aria-label="Filter tickets"></div>
+        </div>
+        <div class="panel-scroll">
+          <ul class="queue-list" id="queue-list"></ul>
+          <div class="empty-state" id="queue-empty" hidden>
+            <strong>No matching demo tickets</strong>
+            <p class="queue-meta">Try clearing the search query or switching queue filters.</p>
+            <button type="button" class="btn" id="clear-filters-btn">Clear filters</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-thread" aria-label="Customer conversation" data-mobile-hidden="true">
+        <div class="panel-header" id="thread-header"></div>
+        <div class="panel-scroll" id="thread-scroll">
+          <ul class="message-list" id="message-list"></ul>
+          <div class="empty-state" id="thread-empty" hidden>
+            <strong>No conversation selected</strong>
+            <p class="queue-meta">Select a thread from the queue to inspect messages and evidence.</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel" id="panel-actions" aria-label="Ticket details and advisor actions" data-mobile-hidden="true">
+        <div class="panel-header">
+          <h2 class="panel-title">Ticket &amp; Advisor Actions</h2>
+        </div>
+        <div class="panel-scroll" id="actions-scroll"></div>
+      </aside>
+    </main>
+
+    <div class="visually-hidden" id="sr-status" aria-live="polite"></div>
+    <script type="module" src="../src/cockpit.js"></script>
+  </body>
+</html>

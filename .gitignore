@@ -4,3 +4,5 @@ __pycache__/
 eval/outputs/
 .venv/
 node_modules/
+.pytest_cache/
+web/dist/

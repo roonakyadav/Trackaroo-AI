@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bayline by Trackaroo — Dealership Service Desk Copilot</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/styles/tokens.css" />
+    <link rel="stylesheet" href="./src/styles/landing.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand-lockup" href="./">
+          <span class="brand-name">Bayline</span>
+          <span class="brand-sub">Trackaroo Service Desk</span>
+        </a>
+        <nav class="primary-nav" aria-label="Primary">
+          <a href="#workflow">How It Works</a>
+          <a href="#benchmark">Dev Benchmark</a>
+          <a class="btn btn-primary" href="./app/">Open Cockpit</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <p class="eyebrow">For Multi-Brand Dealership Service Bays</p>
+            <h1>Every WhatsApp &amp; SMS thread, booked once and verified in plain view.</h1>
+            <p class="hero-lead">
+              Dealership service desks juggle Hindi voice transcripts, Hinglish slot changes, and
+              hidden vehicle-exchange inquiries across channels. Bayline turns each thread into one
+              schema-checked ticket, links every field back to the customer's exact words, and flags
+              safety or legal risks before a bay is missed.
+            </p>
+            <div class="hero-actions">
+              <button type="button" class="btn btn-signal" id="try-correction-btn">
+                Try “Tuesday nahi, Thursday kar do”
+              </button>
+              <a class="btn btn-primary" href="./app/">Launch Service Cockpit</a>
+            </div>
+            <p class="hero-note">
+              Interactive preview and <span class="mono">/app</span> cockpit run on a synthetic
+              browser demo dataset—no Groq quota spent by visitors. Backend agent logic exposes
+              <span class="mono">POST /process</span> against the official schemas.
+            </p>
+          </div>
+
+          <div class="workbench-card" aria-label="Interactive product preview">
+            <div class="workbench-bar">
+              <span class="workbench-title">BAYLINE EXTRACTOR PREVIEW</span>
+              <span class="demo-pill">SYNTHETIC DEMO</span>
+            </div>
+            <div class="scenario-tabs" role="group" aria-label="Sample dealership threads">
+              <button type="button" class="scenario-tab" data-scenario="DEMO-101" aria-pressed="true">
+                1. Date Correction
+              </button>
+              <button type="button" class="scenario-tab" data-scenario="DEMO-102" aria-pressed="false">
+                2. Hindi Safety Risk
+              </button>
+              <button type="button" class="scenario-tab" data-scenario="DEMO-103" aria-pressed="false">
+                3. Exchange Lead
+              </button>
+            </div>
+            <div class="workbench-split">
+              <div class="workbench-thread" id="hero-thread"></div>
+              <div class="workbench-ticket" id="hero-ticket"></div>
+            </div>
+            <div class="workbench-footer">
+              <span id="hero-state-note">Showing corrected appointment against thread clock.</span>
+              <a id="hero-inspect-link" href="./app/?case=DEMO-101&field=requested_slot">
+                Inspect in Cockpit &rarr;
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="workflow">
+        <div class="container editorial-split">
+          <figure class="photo-frame">
+            <img
+              src="./assets/service-bay.jpg"
+              alt="Compact white SUV parked inside an Indian automotive service reception bay with a service advisor reviewing paperwork at a brushed steel desk"
+              width="1280"
+              height="720"
+            />
+            <figcaption>
+              Built around real dealership handoffs: service reception, bay scheduling, roadside
+              escalation, and sales lead routing.
+            </figcaption>
+          </figure>
+
+          <div>
+            <h2 class="section-heading">Built for messy follow-ups, not clean forms.</h2>
+            <p>
+              Customers switch from WhatsApp to SMS mid-thread, correct dates hours later, and drop
+              buy-intent hints in casual closing messages. Bayline keeps deterministic control over
+              every slot and escalation decision.
+            </p>
+            <ul class="pillar-list">
+              <li class="pillar-item">
+                <h3>1. Latest explicit correction wins</h3>
+                <p>
+                  Relative words like <em>kal</em>, <em>parso</em>, and <em>“Tuesday nahi, Thursday
+                  kar do”</em> resolve against the thread's <span class="mono">now</span> timestamp.
+                  Full or unclear slots stay <span class="mono">awaiting_customer</span>—never
+                  auto-moved to an unapproved window.
+                </p>
+              </li>
+              <li class="pillar-item">
+                <h3>2. One ticket per thread, even on 503</h3>
+                <p>
+                  Model JSON is validated strictly before any tool runs. Ticket creation uses a
+                  thread-scoped <span class="mono">Idempotency-Key</span> so retries after transient
+                  503 failures never double-book a service bay.
+                </p>
+              </li>
+              <li class="pillar-item">
+                <h3>3. Evidence-backed sales &amp; safety handoff</h3>
+                <p>
+                  Brakes, stalling, and legal threats trigger immediate escalation. Exchange and
+                  accessory hints carry verbatim quote spans straight to the cockpit.
+                </p>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="benchmark">
+        <div class="container">
+          <h2 class="section-heading">Measured on 60 labelled dealership threads</h2>
+          <p class="hero-lead">
+            Numbers below come directly from <span class="mono">eval/score.py</span> and
+            <span class="mono">results.json</span> using <span class="mono">openai/gpt-oss-120b</span>
+            against the failure-injecting mock tool server. Zero duplicate tickets and zero schema
+            errors.
+          </p>
+          <div class="benchmark-grid" id="benchmark-grid"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Bayline &mdash; Trackaroo Service Desk Agent &amp; Advisor Cockpit</span>
+        <a href="./app/">Open Service Advisor Cockpit</a>
+      </div>
+    </footer>
+
+    <script type="module" src="./src/landing.js"></script>
+  </body>
+</html>
