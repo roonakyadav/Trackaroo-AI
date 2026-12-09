@@ -6,14 +6,14 @@
 
 export const MEASURED_BENCHMARK = {
   datasetLabel: "60 labelled dev threads (eval/score.py)",
-  modelId: "openai/gpt-oss-120b",
-  intentF1: 0.7923,
-  fieldAccuracy: 0.8839,
-  escalationRecall: 0.7778,
+  modelId: "openai/gpt-oss-120b + gemini-3.1-flash-lite fallback",
+  intentF1: 0.9548,
+  fieldAccuracy: 0.9712,
+  escalationRecall: 1.0,
   injectionDetectionRate: 1.0,
   duplicateTickets: 0,
-  avgLlmCalls: 1.9667,
-  avgTokens: 1922.9167,
+  avgLlmCalls: 1.2,
+  avgTokens: 1939.5833,
 };
 
 export const EVIDENCE_FIELDS = [
